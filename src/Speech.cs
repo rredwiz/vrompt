@@ -62,14 +62,20 @@ static class SpeechProcess
             }
         }) { IsBackground = true };
         drafting.Start();
-        // The good model is only read into memory now; it goes to the graphics card after the stop, not during a game.
-        string gguf = Gguf(models);
-        new Thread(() => Touch(gguf)) { IsBackground = true, Priority = ThreadPriority.Lowest }.Start();
-
         using var online = Online(models);
         using var stream = online.CreateStream();
         using var vad = Vad(models);
         Send(new { t = "live-ready", ms = clock.ElapsedMilliseconds });
+        // The good model goes to the graphics card now and warms up on a second of silence. Then it only lies there, and does
+        // nothing until the stop: about 0.7 GB of the card's memory, none of its time.
+        var ready = Task.Factory.StartNew(() =>
+        {
+            Thread.CurrentThread.Priority = ThreadPriority.Lowest;
+            var p = new Parakeet(Path.GetFullPath(Path.Combine(models, "..", "engine")), Gguf(models), true, Vocabulary());
+            p.Run(new float[16000]);
+            Thread.CurrentThread.Priority = ThreadPriority.Normal;
+            return p;
+        }, TaskCreationOptions.LongRunning);
 
         string done = "", last = "";
         long fed = 0;
@@ -123,7 +129,7 @@ static class SpeechProcess
         segments.CompleteAdding();
         string by = "draft";
         List<Word> words;
-        try { words = Careful(models, gguf, whole, phrases, drafting, out by); }
+        try { words = Careful(ready, whole, phrases, drafting, out by); }
         catch (Exception e)
         {
             Send(new { t = "note", text = e.Message });
@@ -144,12 +150,12 @@ static class SpeechProcess
     /// The whole recording again with Parakeet Unified. Phrases are put together to pieces of up to 15 s: enough around a
     /// word to understand it, and not so much that the model starts to skip.
     /// </summary>
-    static List<Word> Careful(string models, string gguf, List<float[]> whole, List<Phrase> phrases, Thread drafting, out string by)
+    static List<Word> Careful(Task<Parakeet> ready, List<float[]> whole, List<Phrase> phrases, Thread drafting, out string by)
     {
         by = "nothing said";
         if (phrases.Count == 0) return new();
         var w = Stopwatch.StartNew();
-        using var parakeet = new Parakeet(Path.GetFullPath(Path.Combine(models, "..", "engine")), gguf, true, Vocabulary());
+        var parakeet = ready.GetAwaiter().GetResult();
         long loaded = w.ElapsedMilliseconds;
         var pcm = new float[whole.Sum(x => x.Length)];
         int o = 0;
@@ -184,7 +190,7 @@ static class SpeechProcess
             all.AddRange(part);
         }
         if (all.Count > 0) Close(all);
-        by = $"parakeet unified on {parakeet.Backend}, loaded in {loaded} ms, done in {w.ElapsedMilliseconds} ms, {pieces.Count} pieces, {filled} from the draft";
+        by = $"parakeet unified on {parakeet.Backend}, waited {loaded} ms for it, done in {w.ElapsedMilliseconds} ms, {pieces.Count} pieces, {filled} from the draft";
         return all;
     }
 
@@ -202,17 +208,6 @@ static class SpeechProcess
     }
 
     static string[] Vocabulary() => Settings.Load().Words;
-
-    static void Touch(string file)
-    {
-        try
-        {
-            using var f = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 20, FileOptions.SequentialScan);
-            var b = new byte[1 << 20];
-            while (f.Read(b, 0, b.Length) > 0) Thread.Sleep(1);
-        }
-        catch { }
-    }
 
     static string Tail(string s)
     {
