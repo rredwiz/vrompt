@@ -22,6 +22,7 @@ sealed class Recorder : IDisposable
     readonly nint monitor;
     readonly RECT? crop;            // tests only: a piece of the screen
     readonly (int w, int h)? size;   // tests only: blow that piece up to this
+    readonly bool made;              // tests only: a made-up picture, the screen is never opened
     readonly string file;
     readonly long born = Stopwatch.GetTimestamp();
     readonly Track mic = new(), computer = new();
@@ -48,9 +49,9 @@ sealed class Recorder : IDisposable
 
     public struct RECT { public int X, Y, W, H; }
 
-    public Recorder(nint monitor, string file, bool computerSound, string? testWav = null, string? testMic = null, RECT? crop = null, (int w, int h)? size = null)
+    public Recorder(nint monitor, string file, bool computerSound, string? testWav = null, string? testMic = null, RECT? crop = null, (int w, int h)? size = null, bool made = false)
     {
-        this.monitor = monitor; this.file = file; this.crop = crop; this.size = size;
+        this.monitor = monitor; this.file = file; this.crop = crop; this.size = size; this.made = made;
         // Microphone first: opening it takes longest and the first word should not be lost.
         micSource = testWav != null ? new WavSource(mic, born, testWav) : new WasapiSource(mic, born, false, testMic);
         sources.Add(micSource);
@@ -176,6 +177,9 @@ sealed class Recorder : IDisposable
 
             Log.Step("card ready");
             using var cursor = new Cursor(device, work);
+            // A screen that stands on its side is recorded turned; the time would lie on its side there, so it is left out.
+            using var stamp = od.Rotation is ModeRotation.Identity or ModeRotation.Unspecified ? new Stamp(device, ctx, desk, rc.X, rc.Y, rc.W, rc.H) : null;
+            using var paint = made ? device.CreateRenderTargetView(desk) : null;
             Log.Step("mouse pointer ready");
             OpenWriter(device, w, h);
             Log.Step("encoder ready");
@@ -184,12 +188,22 @@ sealed class Recorder : IDisposable
             if (timer == 0) timer = Native.CreateWaitableTimerEx(0, null, 0, 0x1F0003);
             long f = Stopwatch.Frequency, index = -1;
             Slot? current = null;
-            bool held = false, seen = false;
+            bool held = false, seen = false, changed = false;
             var opening = Stopwatch.StartNew();
             while (true)
             {
-                bool changed = false;
-                if (dup == null)
+                if (made)
+                {
+                    // Three seconds that change all the time, three that stand still, and so on.
+                    double at = t0 == 0 ? 0 : (Stopwatch.GetTimestamp() - t0) / (double)f;
+                    if (!seen || at % 6 < 3)
+                    {
+                        float g = (float)(at % 3 / 3);
+                        ctx.ClearRenderTargetView(paint!, new Color4(g, 0.3f, 1 - g, 1));
+                        changed = seen = true;
+                    }
+                }
+                else if (dup == null)
                 {
                     try { dup = output.DuplicateOutput(device); held = false; }
                     catch (SharpGenException) when (t0 != 0 || opening.ElapsedMilliseconds < 3000) { Thread.Sleep(20); }
@@ -232,8 +246,11 @@ sealed class Recorder : IDisposable
                 {
                     if (index > 0 && i > index + 1) Late += (int)(i - index - 1);
                     bool moved = cursor.Look(od.DesktopCoordinates.Left, od.DesktopCoordinates.Top, turned ? 0 : sw, turned ? 0 : sh);
-                    if (changed || moved || current == null)
+                    double shown = i / (double)Fps;
+                    if (changed || moved || current == null || stamp?.Due(shown) == true)
                     {
+                        if (changed || stamp?.Due(shown) == true) stamp?.Draw(shown, changed);
+                        changed = false;
                         var view = deskIn;
                         if (cursor.Visible) { ctx.CopyResource(work, desk); cursor.Draw(); view = workIn; }
                         current = Next();

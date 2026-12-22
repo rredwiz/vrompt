@@ -56,7 +56,7 @@ static class SpeechProcess
                 s.AcceptWaveform(16000, p.Sound);
                 offline.Decode(s);
                 var r = s.Result;
-                p.Words = Sentences.FromTokens(p.From / 16000.0, r.Tokens, r.Timestamps);
+                p.Words = OnTime(Sentences.FromTokens(p.From / 16000.0, r.Tokens, r.Timestamps), new() { p }, 0.1);
                 foreach (var l in Sentences.Lines(p.Words)) Send(new { t = "draft", l.at, l.text });
                 p.Sound = Array.Empty<float>();
             }
@@ -173,7 +173,7 @@ static class SpeechProcess
             // A little room around it, but never into the neighbour's words.
             int from = Math.Max(before, piece[0].From - 6400), to = Math.Min(pcm.Length, piece[^1].To + 4800);
             before = piece[^1].To;
-            said.Add(parakeet.Run(pcm.AsSpan(from, to - from)).Select(x => new Word(from / 16000.0 + x.at, from / 16000.0 + x.end, x.text)).ToList());
+            said.Add(OnTime(parakeet.Run(pcm.AsSpan(from, to - from)).Select(x => new Word(from / 16000.0 + x.at, from / 16000.0 + x.end, x.text)).ToList(), piece, 0.3));
         }
         drafting.Join();
         var all = new List<Word>(); int filled = 0;
@@ -192,6 +192,22 @@ static class SpeechProcess
         if (all.Count > 0) Close(all);
         by = $"parakeet unified on {parakeet.Backend}, waited {loaded} ms for it, done in {w.ElapsedMilliseconds} ms, {pieces.Count} pieces, {filled} from the draft";
         return all;
+    }
+
+    /// <summary>
+    /// The models name a word a little late. Where a phrase begins is known much better, from the voice itself, and that is the
+    /// time a line gets; so the text and the clock in the video agree.
+    /// </summary>
+    static List<Word> OnTime(List<Word> words, List<Phrase> phrases, double late)
+    {
+        var l = words.Select(x => x with { At = Math.Max(0, x.At - late), End = Math.Max(0, x.End - late) }).ToList();
+        foreach (var p in phrases)
+        {
+            double begin = p.From / 16000.0;
+            int i = words.FindIndex(x => x.At >= begin);
+            if (i >= 0 && words[i].At < begin + 1.2) l[i] = l[i] with { At = begin, End = Math.Max(begin, l[i].End) };
+        }
+        return l;
     }
 
     static void Close(List<Word> w)

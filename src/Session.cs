@@ -144,6 +144,20 @@ static class Session
         return 0;
     }
 
+    /// <summary>Test: a made-up picture and a wav instead of screen and microphone. No window, no sound, no clipboard.</summary>
+    public static int TryPicture(string mp4, string wav, double seconds)
+    {
+        var (monitor, _, _) = Native.MonitorUnderMouse();
+        var rec = new Recorder(monitor, mp4, false, wav, made: true);
+        rec.WaitUntilRunning();
+        Thread.Sleep((int)(seconds * 1000));
+        var cpu = Process.GetCurrentProcess().TotalProcessorTime;
+        double length = rec.Stop();
+        using var o = new StreamWriter(Console.OpenStandardOutput());
+        o.WriteLine($"{length:0.00} s, {rec.Frames} pictures, {rec.Late} late, {cpu.TotalSeconds:0.00} s processor, {rec.Encoder} {rec.Failure}");
+        return 0;
+    }
+
     static void Warm()
     {
         foreach (var t in new[] { typeof(Pill), typeof(Recorder), typeof(WasapiSource), typeof(SpeechClient), typeof(Clip), typeof(Windows.UI.Composition.Compositor), typeof(Windows.UI.ViewManagement.UISettings), typeof(Vortice.Direct2D1.D2D1), typeof(Vortice.DirectWrite.DWrite), typeof(Vortice.Direct3D11.D3D11), typeof(Vortice.MediaFoundation.MediaFactory), typeof(JsonDocument) })
@@ -255,11 +269,11 @@ class SpeechClient
         to?.Add(b);
     }
 
-    /// <summary>No more sound: wait for the careful text. Normally 2 to 3 s; after 15 s the draft has to do.</summary>
+    /// <summary>No more sound: wait for the careful text. Longer recordings take longer; after 15 s plus an eighth of the length the draft has to do.</summary>
     public IReadOnlyList<(double, string)> Finish(double length)
     {
         to?.End();
-        bool all = finished.Wait(15000 + (int)(length * 40));
+        bool all = finished.Wait(15000 + (int)(length * 120));
         lock (lines) lock (drafts)
         {
             var l = (all ? lines : drafts).OrderBy(x => x.at).Select(x => (Math.Min(x.at, length), x.text)).ToList();
