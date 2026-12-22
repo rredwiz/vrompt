@@ -255,11 +255,11 @@ class SpeechClient
         to?.Add(b);
     }
 
-    /// <summary>No more sound: wait for the careful text. If that takes longer than about 6 s, the draft has to do.</summary>
+    /// <summary>No more sound: wait for the careful text. Normally 2 to 3 s; after 15 s the draft has to do.</summary>
     public IReadOnlyList<(double, string)> Finish(double length)
     {
         to?.End();
-        bool all = finished.Wait(6000 + (int)(length * 20));
+        bool all = finished.Wait(15000 + (int)(length * 40));
         lock (lines) lock (drafts)
         {
             var l = (all ? lines : drafts).OrderBy(x => x.at).Select(x => (Math.Min(x.at, length), x.text)).ToList();
