@@ -21,6 +21,7 @@ sealed class Recorder : IDisposable
     public const int Fps = 30;
     readonly nint monitor;
     readonly RECT? crop;            // tests only: a piece of the screen
+    readonly (int w, int h)? size;   // tests only: blow that piece up to this
     readonly string file;
     readonly long born = Stopwatch.GetTimestamp();
     readonly Track mic = new(), computer = new();
@@ -47,9 +48,9 @@ sealed class Recorder : IDisposable
 
     public struct RECT { public int X, Y, W, H; }
 
-    public Recorder(nint monitor, string file, bool computerSound, string? testWav = null, string? testMic = null, RECT? crop = null)
+    public Recorder(nint monitor, string file, bool computerSound, string? testWav = null, string? testMic = null, RECT? crop = null, (int w, int h)? size = null)
     {
-        this.monitor = monitor; this.file = file; this.crop = crop;
+        this.monitor = monitor; this.file = file; this.crop = crop; this.size = size;
         // Microphone first: opening it takes longest and the first word should not be lost.
         micSource = testWav != null ? new WavSource(mic, born, testWav) : new WasapiSource(mic, born, false, testMic);
         sources.Add(micSource);
@@ -130,6 +131,7 @@ sealed class Recorder : IDisposable
             var rc = crop ?? new RECT { X = 0, Y = 0, W = sw, H = sh };
             float shrink = Math.Min(1f, Math.Min(1440f / rc.H, 4096f / rc.W));
             uint w = (uint)(rc.W * shrink) & ~1u, h = (uint)(rc.H * shrink) & ~1u;
+            if (size is { } big) (w, h) = ((uint)big.w, (uint)big.h);
 
             // Not rotated (the usual case) the two are the same.
             bool turned = od.Rotation is ModeRotation.Rotate90 or ModeRotation.Rotate270;

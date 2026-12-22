@@ -12,8 +12,6 @@ namespace QuickRecord;
 /// </summary>
 static class SpeechProcess
 {
-    record Line(double at, string text);
-
     public static int Run(string models)
     {
         // Below the game and everything else, whatever happens.
@@ -46,25 +44,27 @@ static class SpeechProcess
             queue.CompleteAdding();
         }) { IsBackground = true }.Start();
 
-        // The careful pass runs next to the live one, a sentence at a time, so that little is left to do at the end.
-        var segments = new System.Collections.Concurrent.BlockingCollection<(double at, float[] sound)>();
-        double careful = 0;
-        var second = new Thread(() =>
+        // A draft runs next to the live words, a phrase at a time, on the processor.
+        var segments = new System.Collections.Concurrent.BlockingCollection<Phrase>();
+        var phrases = new List<Phrase>();
+        var drafting = new Thread(() =>
         {
             using var offline = Offline(models);
-            Send(new { t = "ready", ms = clock.ElapsedMilliseconds });
-            foreach (var (at, sound) in segments.GetConsumingEnumerable())
+            foreach (var p in segments.GetConsumingEnumerable())
             {
-                var w = Stopwatch.StartNew();
                 using var s = offline.CreateStream();
-                s.AcceptWaveform(16000, sound);
+                s.AcceptWaveform(16000, p.Sound);
                 offline.Decode(s);
                 var r = s.Result;
-                foreach (var l in Split(at, r.Text, r.Tokens, r.Timestamps)) Send(new { t = "line", l.at, l.text });
-                careful += w.Elapsed.TotalSeconds;
+                p.Words = Sentences.FromTokens(p.From / 16000.0, r.Tokens, r.Timestamps);
+                foreach (var l in Sentences.Lines(p.Words)) Send(new { t = "draft", l.at, l.text });
+                p.Sound = Array.Empty<float>();
             }
         }) { IsBackground = true };
-        second.Start();
+        drafting.Start();
+        // The good model is only read into memory now; it goes to the graphics card after the stop, not during a game.
+        string gguf = Gguf(models);
+        new Thread(() => Touch(gguf)) { IsBackground = true, Priority = ThreadPriority.Lowest }.Start();
 
         using var online = Online(models);
         using var stream = online.CreateStream();
@@ -73,6 +73,7 @@ static class SpeechProcess
 
         string done = "", last = "";
         long fed = 0;
+        var whole = new List<float[]>();
         double live = 0;
         var window = new List<float>();
         void DrainVad()
@@ -80,7 +81,8 @@ static class SpeechProcess
             while (!vad.IsEmpty())
             {
                 var seg = vad.Front();
-                segments.Add((seg.Start / 16000.0, seg.Samples));
+                var p = new Phrase { From = seg.Start, To = seg.Start + seg.Samples.Length, Sound = seg.Samples };
+                phrases.Add(p); segments.Add(p);
                 vad.Pop();
             }
         }
@@ -88,15 +90,20 @@ static class SpeechProcess
         {
             var w = Stopwatch.StartNew();
             fed += chunk.Length;
-            stream.AcceptWaveform(16000, chunk);
-            while (online.IsReady(stream)) online.Decode(stream);
-            string now = Tidy(online.GetResult(stream).Text);
-            string all = (done + " " + now).Trim();
-            if (all != last) { last = all; Send(new { t = "live", text = Tail(all) }); }
-            if (online.IsEndpoint(stream))
+            whole.Add(chunk);
+            // After the stop nobody reads live words any more: on a busy computer that saves the wait.
+            if (!queue.IsAddingCompleted)
             {
-                if (now.Length > 0) done = Tail(all);
-                online.Reset(stream);
+                stream.AcceptWaveform(16000, chunk);
+                while (online.IsReady(stream)) online.Decode(stream);
+                string now = Tidy(online.GetResult(stream).Text);
+                string all = (done + " " + now).Trim();
+                if (all != last) { last = all; Send(new { t = "live", text = Tail(all) }); }
+                if (online.IsEndpoint(stream))
+                {
+                    if (now.Length > 0) done = Tail(all);
+                    online.Reset(stream);
+                }
             }
             window.AddRange(chunk);
             int used = 0;
@@ -110,12 +117,101 @@ static class SpeechProcess
             live += w.Elapsed.TotalSeconds;
         }
         var end = Stopwatch.StartNew();
+        new Thread(() => { Thread.Sleep(120_000); Process.GetCurrentProcess().Kill(); }) { IsBackground = true }.Start(); // never stay behind
         vad.Flush();
         DrainVad();
         segments.CompleteAdding();
-        second.Join();
-        Send(new { t = "final", seconds = fed / 16000.0, liveCpu = Math.Round(live, 2), careful = Math.Round(careful, 2), endMs = end.ElapsedMilliseconds });
+        string by = "draft";
+        List<Word> words;
+        try { words = Careful(models, gguf, whole, phrases, drafting, out by); }
+        catch (Exception e)
+        {
+            Send(new { t = "note", text = e.Message });
+            drafting.Join();
+            words = phrases.SelectMany(p => p.Words).ToList();
+        }
+        foreach (var l in Sentences.Lines(words)) Send(new { t = "line", l.at, l.text });
+        Send(new { t = "final", seconds = fed / 16000.0, liveCpu = Math.Round(live, 2), by, endMs = end.ElapsedMilliseconds });
+        output.Flush();
+        // The graphics driver takes its time to unload; nobody has to wait for that.
+        Process.GetCurrentProcess().Kill();
         return 0;
+    }
+
+    class Phrase { public int From, To; public float[] Sound = Array.Empty<float>(); public List<Word> Words = new(); }
+
+    /// <summary>
+    /// The whole recording again with Parakeet Unified. Phrases are put together to pieces of up to 15 s: enough around a
+    /// word to understand it, and not so much that the model starts to skip.
+    /// </summary>
+    static List<Word> Careful(string models, string gguf, List<float[]> whole, List<Phrase> phrases, Thread drafting, out string by)
+    {
+        by = "nothing said";
+        if (phrases.Count == 0) return new();
+        var w = Stopwatch.StartNew();
+        using var parakeet = new Parakeet(Path.GetFullPath(Path.Combine(models, "..", "engine")), gguf, true, Vocabulary());
+        long loaded = w.ElapsedMilliseconds;
+        var pcm = new float[whole.Sum(x => x.Length)];
+        int o = 0;
+        foreach (var c in whole) { c.CopyTo(pcm, o); o += c.Length; }
+        var pieces = new List<List<Phrase>>();
+        foreach (var p in phrases)
+        {
+            if (pieces.Count > 0 && p.To - pieces[^1][0].From <= 15 * 16000 && p.From - pieces[^1][^1].To <= 16000) pieces[^1].Add(p);
+            else pieces.Add(new() { p });
+        }
+        var said = new List<List<Word>>();
+        int before = 0;
+        foreach (var piece in pieces)
+        {
+            // A little room around it, but never into the neighbour's words.
+            int from = Math.Max(before, piece[0].From - 6400), to = Math.Min(pcm.Length, piece[^1].To + 4800);
+            before = piece[^1].To;
+            said.Add(parakeet.Run(pcm.AsSpan(from, to - from)).Select(x => new Word(from / 16000.0 + x.at, from / 16000.0 + x.end, x.text)).ToList());
+        }
+        drafting.Join();
+        var all = new List<Word>(); int filled = 0;
+        for (int i = 0; i < pieces.Count; i++)
+        {
+            // Now and then it leaves a whole phrase out. The draft heard it, so take the draft there.
+            var draft = pieces[i].SelectMany(p => p.Words).ToList();
+            bool skipped = draft.Count >= 4 && said[i].Count * 2 < draft.Count;
+            if (skipped) filled++;
+            var part = skipped ? draft : said[i];
+            if (part.Count == 0) continue;
+            // A piece often comes without its last full stop. A capital after the pause says that there was one.
+            if (all.Count > 0 && char.IsUpper(part[0].Text[0]) && !part[0].Text.StartsWith("I'") && part[0].Text != "I") Close(all);
+            all.AddRange(part);
+        }
+        if (all.Count > 0) Close(all);
+        by = $"parakeet unified on {parakeet.Backend}, loaded in {loaded} ms, done in {w.ElapsedMilliseconds} ms, {pieces.Count} pieces, {filled} from the draft";
+        return all;
+    }
+
+    static void Close(List<Word> w)
+    {
+        if (char.IsLetterOrDigit(w[^1].Text[^1])) w[^1] = w[^1] with { Text = w[^1].Text + "." };
+    }
+
+    /// <summary>T3 Code's own file if it is there, else the copy of this program.</summary>
+    static string Gguf(string models)
+    {
+        const string name = "parakeet-unified-en-0.6b-Q8_0.gguf";
+        var t3 = new FileInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".t3", "userdata", "speech", "models", name));
+        return t3.Exists && t3.Length == 731357568 ? t3.FullName : Path.Combine(models, "parakeet", name);
+    }
+
+    static string[] Vocabulary() => Settings.Load().Words;
+
+    static void Touch(string file)
+    {
+        try
+        {
+            using var f = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 20, FileOptions.SequentialScan);
+            var b = new byte[1 << 20];
+            while (f.Read(b, 0, b.Length) > 0) Thread.Sleep(1);
+        }
+        catch { }
     }
 
     static string Tail(string s)
@@ -132,26 +228,6 @@ static class SpeechProcess
         return System.Text.RegularExpressions.Regex.Replace(s, @"\bi\b", "I");
     }
 
-    /// <summary>One line per sentence, with the time its first word was said.</summary>
-    static IEnumerable<Line> Split(double at, string text, string[]? tokens, float[]? times)
-    {
-        text = text.Trim();
-        if (text.Length == 0) yield break;
-        if (tokens == null || times == null || tokens.Length != times.Length || tokens.Length == 0) { yield return new Line(at, text); yield break; }
-        var sb = new StringBuilder();
-        double start = at + times[0];
-        for (int i = 0; i < tokens.Length; i++)
-        {
-            string tok = tokens[i].Replace('▁', ' ');
-            if (sb.Length == 0) start = at + times[i];
-            sb.Append(tok);
-            bool stop = tok.EndsWith('.') || tok.EndsWith('?') || tok.EndsWith('!');
-            bool wordNext = i + 1 >= tokens.Length || tokens[i + 1].StartsWith(' ') || tokens[i + 1].StartsWith('▁');
-            if (stop && wordNext && sb.ToString().Trim().Length >= 24) { yield return new Line(start, sb.ToString().Trim()); sb.Clear(); }
-        }
-        if (sb.ToString().Trim().Length > 0) yield return new Line(start, sb.ToString().Trim());
-    }
-
     static string File(string dir, string stem)
     {
         string a = Path.Combine(dir, stem + ".int8.onnx");
@@ -160,7 +236,7 @@ static class SpeechProcess
 
     static OnlineRecognizer Online(string models)
     {
-        string d = Path.Combine(models, "live");
+        string d = Path.Combine(models, "live-480ms");
         var c = new OnlineRecognizerConfig();
         c.FeatConfig.SampleRate = 16000;
         c.FeatConfig.FeatureDim = 80;
@@ -197,8 +273,8 @@ static class SpeechProcess
     {
         var c = new VadModelConfig();
         c.SileroVad.Model = Path.Combine(models, "silero_vad.onnx");
-        c.SileroVad.Threshold = 0.4f;
-        c.SileroVad.MinSilenceDuration = 0.45f;
+        c.SileroVad.Threshold = 0.35f;
+        c.SileroVad.MinSilenceDuration = 0.5f;
         c.SileroVad.MinSpeechDuration = 0.2f;
         c.SileroVad.MaxSpeechDuration = 14f;
         c.SileroVad.WindowSize = 512;

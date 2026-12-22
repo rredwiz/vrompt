@@ -13,6 +13,7 @@ static unsafe class P
     static void Main(string[] a)
     {
         int N(int i) => int.Parse(a[i]);
+        if (a[0] == "beep") { Beep.Run(double.Parse(a[1]), a[2]); return; }
         if (a[0] == "hit")
         {
             var c = new char[200]; int n = GetClassName(WindowFromPoint(new() { X = N(1), Y = N(2) }), c, 200);
@@ -34,7 +35,7 @@ static unsafe class P
         if (a[0] == "window")
         {
             int x = N(1), y = N(2), w = N(3), h = N(4); double secs = double.Parse(a[5]);
-            bool light = a.Contains("light"), flash = a.Contains("flash");
+            bool light = a.Contains("light"), ends = a.Contains("ends"), flash = a.Contains("flash") || ends, busy = a.Contains("busy");
             nint hw = Native.MakeWindow("QuickRecordTestWindow", (q, m, wp, lp) => m == 0x21 ? 3 : Native.DefWindowProc(q, m, wp, lp), 0x8 | 0x80 | 0x08000000, 0x80000000, x, y, w, h);
             Native.ShowWindow(hw, 4);
             Native.SetWindowPos(hw, -1, 0, 0, 0, 0, 0x13);
@@ -45,12 +46,13 @@ static unsafe class P
             {
                 while (PeekMessage(out var m, 0, 0, 0, 1)) Native.DispatchMessage(ref m);
                 double t = Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
-                bool on = flash && t % 1 < 0.1;
                 double k = all.Elapsed.TotalSeconds;
+                bool on = flash && t % 1 < 0.1 && (!ends || k < 12 || k > secs - 14);
                 for (int j = 0; j < h; j++) for (int i = 0; i < w; i++)
                 {
                     uint c;
                     if (on) c = 0xFFFFFFFF;
+                    else if (busy) { int q = i + (int)(k * 90), z = j + (int)(k * 40); uint u = (uint)(q * 374761393 + z * 668265263); u = (u ^ (u >> 13)) * 1274126177; int g = (int)((u >> 24) & 63) + 90 + (int)(50 * Math.Sin(q * 0.05) * Math.Cos(z * 0.07)); c = 0xFF000000 | (uint)g << 16 | (uint)(g * 3 / 4) << 8 | (uint)(g / 2); }
                     else if (flash) { int bar = (int)(k * 120) % w; c = Math.Abs(i - bar) < 6 ? 0xFF3070C0u : ((i / 16 + j / 16) & 1) == 0 ? 0xFF101418u : 0xFF20262Cu; }
                     else
                     {

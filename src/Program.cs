@@ -11,6 +11,7 @@ static class Program
             {
                 case "session": return Session.Run(Options.From(args));
                 case "asr": return SpeechProcess.Run(args[1]);
+                case "try": return SpeechClient.Try(args[1], double.Parse(args[2]));
                 case "copylast": return Session.CopyLast(Options.From(args));
                 case "--tray": return Tray.Run(false);
                 case "--quit":

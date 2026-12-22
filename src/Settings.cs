@@ -9,6 +9,8 @@ class Settings
     public string Key { get; set; } = "Ctrl+Alt+V";
     public string Folder { get; set; } = @"D:\Recordings";
     public bool ComputerSound { get; set; } = true;
+    /// <summary>Names and jargon the recogniser should know.</summary>
+    public string[] Words { get; set; } = { "z-fighting", "artifacting" };
 
     static string FilePath => Path.Combine(AppContext.BaseDirectory, "settings.json");
 

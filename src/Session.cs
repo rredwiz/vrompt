@@ -47,7 +47,7 @@ static class Session
         {
             try
             {
-                rec = new Recorder(monitor, file, opt.ComputerSound ?? set.ComputerSound, opt.Wav, opt.Mic, opt.Crop);
+                rec = new Recorder(monitor, file, opt.ComputerSound ?? set.ComputerSound, opt.Wav, opt.Mic, opt.Crop, opt.Size);
                 rec.Voice += speech.Feed;
                 rec.WaitUntilRunning();
                 Log.Write($"recording after {clock.ElapsedMilliseconds} ms, encoder: {rec.Encoder}");
@@ -178,7 +178,7 @@ static class Session
 /// <summary>Switches for tests; the tray uses none of them.</summary>
 class Options
 {
-    public string? Folder, Wav, Mic; public float? Scale; public bool? Dark, ComputerSound; public bool VisiblePill, NoClipboard, Standby; public Recorder.RECT? Crop; public Native.RECT? PillAt;
+    public string? Folder, Wav, Mic; public float? Scale; public bool? Dark, ComputerSound; public bool VisiblePill, NoClipboard, Standby; public Recorder.RECT? Crop; public (int w, int h)? Size; public Native.RECT? PillAt;
     public static Options From(string[] a)
     {
         var o = new Options();
@@ -194,6 +194,7 @@ class Options
                 case "--computer-sound": o.ComputerSound = a[++i] == "on"; break;
                 case "--visible-pill": o.VisiblePill = true; break;
                 case "--no-clipboard": o.NoClipboard = true; break;
+                case "--size": var z = a[++i].Split('x').Select(int.Parse).ToArray(); o.Size = (z[0], z[1]); break;
                 case "--pill-at": var q = a[++i].Split(',').Select(int.Parse).ToArray(); o.PillAt = new() { L = q[0], T = q[1], R = q[2], B = q[3] }; break;
                 case "--crop": var c = a[++i].Split(',').Select(int.Parse).ToArray(); o.Crop = new() { X = c[0], Y = c[1], W = c[2], H = c[3] }; break;
             }
@@ -207,7 +208,7 @@ class SpeechClient
     readonly Process? process;
     readonly BlockingWriter? to;
     readonly ManualResetEventSlim finished = new();
-    readonly List<(double at, string text)> lines = new();
+    readonly List<(double at, string text)> lines = new(), drafts = new();
     string live = "";
     public event Action<string>? Live;
 
@@ -236,6 +237,8 @@ class SpeechClient
                 switch (j.GetProperty("t").GetString())
                 {
                     case "live": live = j.GetProperty("text").GetString()!; Live?.Invoke(live); break;
+                    case "draft": lock (drafts) drafts.Add((j.GetProperty("at").GetDouble(), j.GetProperty("text").GetString()!)); break;
+                    case "note": Log.Write("speech: " + j.GetProperty("text").GetString()); break;
                     case "line": lock (lines) lines.Add((j.GetProperty("at").GetDouble(), j.GetProperty("text").GetString()!)); break;
                     case "final": Log.Write("speech: " + s); finished.Set(); break;
                 }
@@ -252,23 +255,42 @@ class SpeechClient
         to?.Add(b);
     }
 
-    /// <summary>No more sound: wait for the careful text. If the computer is very busy, take what there is after 6 s.</summary>
+    /// <summary>No more sound: wait for the careful text. If that takes longer than about 6 s, the draft has to do.</summary>
     public IReadOnlyList<(double, string)> Finish(double length)
     {
         to?.End();
-        bool all = finished.Wait(6000);
-        lock (lines)
+        bool all = finished.Wait(6000 + (int)(length * 20));
+        lock (lines) lock (drafts)
         {
-            var l = lines.OrderBy(x => x.at).Select(x => (Math.Min(x.at, length), x.text)).ToList();
-            if (!all) { Log.Write("speech: too slow, live words used"); if (l.Count == 0 && live.Length > 0) l.Add((0, live)); }
+            var l = (all ? lines : drafts).OrderBy(x => x.at).Select(x => (Math.Min(x.at, length), x.text)).ToList();
+            if (!all) { Log.Write("speech: too slow, draft used"); if (l.Count == 0 && live.Length > 0) l.Add((0, live)); }
             return l;
         }
     }
 
-    public void Drop()
+    /// <summary>It ends by itself. It isn't killed: after a driver update the graphics card needs half a minute once, and that must get finished.</summary>
+    public void Drop() => to?.End();
+
+    /// <summary>Test: a 16 kHz mono wav instead of a recording, in real time or faster; prints the text the clipboard would get.</summary>
+    public static int Try(string wav, double speed)
     {
-        to?.End();
-        try { if (process != null && !process.WaitForExit(200)) process.Kill(); } catch { }
+        var b = File.ReadAllBytes(wav);
+        var voice = new short[(b.Length - 44) / 2];
+        Buffer.BlockCopy(b, 44, voice, 0, voice.Length * 2);
+        var c = new SpeechClient(Session.Models);
+        var w = Stopwatch.StartNew();
+        for (int i = 0; i < voice.Length; i += 1600)
+        {
+            c.Feed(voice[i..Math.Min(voice.Length, i + 1600)]);
+            int early = (int)(i / 16.0 / speed - w.ElapsedMilliseconds);
+            if (early > 0) Thread.Sleep(early);
+        }
+        w.Restart();
+        double length = voice.Length / 16000.0;
+        string text = Clip.TextFor(wav, length, c.Finish(length));
+        using var o = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
+        o.WriteLine(text); o.WriteLine($"({w.ElapsedMilliseconds} ms after the stop)");
+        return 0;
     }
 
     /// <summary>Sound must never wait for the recogniser, so writing has its own thread and queue.</summary>

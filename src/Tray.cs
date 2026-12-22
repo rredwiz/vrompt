@@ -7,7 +7,9 @@ namespace QuickRecord;
 /// <summary>What runs all the time: a tray icon and one global key. It starts a Session per recording.</summary>
 sealed class Tray
 {
-    public const string Class = "QuickRecordTray";
+    // A tray under test lives next to the real one.
+    static readonly string? test = Environment.GetEnvironmentVariable("QR_TEST");
+    public static readonly string Class = "QuickRecordTray" + (test != null ? "Test" : "");
     public const uint WM_TOGGLE = 0x8010, WM_QUIT_APP = 0x8011;
     const uint WM_ICON = 0x8012, WM_SESSION = 0x8013;
 
@@ -31,7 +33,7 @@ sealed class Tray
 
     public static int Run(bool recordNow)
     {
-        using var one = new Mutex(true, "QuickRecord.Tray", out bool first);
+        using var one = new Mutex(true, Class, out bool first);
         if (!first)
         {
             // Already running: the shortcut is just another way to press the key.
@@ -121,7 +123,7 @@ sealed class Tray
         var i = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true };
         foreach (var x in how) i.ArgumentList.Add(x);
         // Tests only: a pretend microphone and a small region instead of the real thing.
-        foreach (var x in (Environment.GetEnvironmentVariable("QR_TEST") ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries)) i.ArgumentList.Add(x);
+        foreach (var x in (test ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries)) i.ArgumentList.Add(x);
         return Process.Start(i)!;
     }
 
