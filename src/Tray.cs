@@ -39,7 +39,7 @@ sealed class Tray
             return 0;
         }
         var t = new Tray();
-        if (recordNow) t.Toggle();
+        if (recordNow) t.Toggle(); else t.Prepare();
         Native.Pump();
         return 0;
     }
@@ -89,11 +89,7 @@ sealed class Tray
     void Start(string mode)
     {
         int me = ++number;
-        var i = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true };
-        i.ArgumentList.Add(mode);
-        // Tests only: a pretend microphone and a small region instead of the real thing.
-        foreach (var x in (Environment.GetEnvironmentVariable("QR_TEST") ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries)) i.ArgumentList.Add(x);
-        var p = Process.Start(i)!;
+        var p = mode == "session" ? Take() : Launch(mode);
         if (mode == "session") { session = p; phase = "starting"; ShowIcon(1); }
         new Thread(() =>
         {
@@ -108,11 +104,32 @@ sealed class Tray
         }) { IsBackground = true }.Start();
     }
 
+    // One session waits ready, so that a recording starts at once instead of after loading .NET.
+    Process? ready;
+    Process Take()
+    {
+        var p = ready is { HasExited: false } ? ready : Launch("session", "--standby");
+        ready = null;
+        p.StandardInput.WriteLine("go"); p.StandardInput.Flush();
+        return p;
+    }
+
+    void Prepare() { if (!quitting && ready is not { HasExited: false }) ready = Launch("session", "--standby"); }
+
+    static Process Launch(params string[] how)
+    {
+        var i = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true };
+        foreach (var x in how) i.ArgumentList.Add(x);
+        // Tests only: a pretend microphone and a small region instead of the real thing.
+        foreach (var x in (Environment.GetEnvironmentVariable("QR_TEST") ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries)) i.ArgumentList.Add(x);
+        return Process.Start(i)!;
+    }
+
     void Phase(int who, nint what)
     {
         if (who != number) return;
         phase = what switch { 1 when phase == "starting" => "recording", 2 => "saving", 3 => "done", 4 => "", _ => phase };
-        if (what == 4) { session?.Dispose(); session = null; if (quitting) Leave(); }
+        if (what == 4) { session?.Dispose(); session = null; if (quitting) Leave(); else Prepare(); }
         ShowIcon(1);
     }
 
@@ -131,6 +148,7 @@ sealed class Tray
     void Leave()
     {
         var d = Data(); Native.Shell_NotifyIcon(2, ref d);
+        try { ready?.StandardInput.Close(); } catch { }
         Log.Write("tray ended");
         Native.PostQuitMessage(0);
     }

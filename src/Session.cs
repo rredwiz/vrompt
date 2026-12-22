@@ -16,10 +16,23 @@ static class Session
 
     public static int Run(Options opt)
     {
+        if (opt.Standby)
+        {
+            // Started ahead of time by the tray: everything heavy is loaded, nothing is opened, until the key is pressed.
+            Warm();
+            if (Console.In.ReadLine() != "go") return 0;
+        }
+        Log.Restart();
         var clock = Stopwatch.StartNew();
         var set = Settings.Load();
         string folder = opt.Folder ?? set.Folder;
-        Directory.CreateDirectory(folder);
+        try { Directory.CreateDirectory(folder); }
+        catch (Exception e)
+        {
+            Log.Write(e.Message);
+            folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "Recordings");
+            Directory.CreateDirectory(folder);
+        }
         string file = Path.Combine(folder, DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss") + ".mp4");
         for (int i = 2; File.Exists(file); i++) file = Path.Combine(folder, $"{DateTime.Now:yyyy-MM-dd_HH-mm-ss}_{i}.mp4");
 
@@ -131,6 +144,14 @@ static class Session
         return 0;
     }
 
+    static void Warm()
+    {
+        foreach (var t in new[] { typeof(Pill), typeof(Recorder), typeof(WasapiSource), typeof(SpeechClient), typeof(Clip), typeof(Windows.UI.Composition.Compositor), typeof(Windows.UI.ViewManagement.UISettings), typeof(Vortice.Direct2D1.D2D1), typeof(Vortice.DirectWrite.DWrite), typeof(Vortice.Direct3D11.D3D11), typeof(Vortice.MediaFoundation.MediaFactory), typeof(JsonDocument) })
+            System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(t.TypeHandle);
+        foreach (var d in new[] { "d3d11", "d2d1", "dwrite", "dxgi", "dcomp", "mfplat", "mfreadwrite", "coremessaging", "windows.ui.composition.dll", "avrt", "mmdevapi", "audioses", "mfh264enc" })
+            System.Runtime.InteropServices.NativeLibrary.TryLoad(d, out _);
+    }
+
     /// <summary>Tray menu, "Copy the last one again".</summary>
     public static int CopyLast(Options opt)
     {
@@ -157,13 +178,14 @@ static class Session
 /// <summary>Switches for tests; the tray uses none of them.</summary>
 class Options
 {
-    public string? Folder, Wav, Mic; public float? Scale; public bool? Dark, ComputerSound; public bool VisiblePill, NoClipboard; public Recorder.RECT? Crop; public Native.RECT? PillAt;
+    public string? Folder, Wav, Mic; public float? Scale; public bool? Dark, ComputerSound; public bool VisiblePill, NoClipboard, Standby; public Recorder.RECT? Crop; public Native.RECT? PillAt;
     public static Options From(string[] a)
     {
         var o = new Options();
         for (int i = 1; i < a.Length; i++)
             switch (a[i])
             {
+                case "--standby": o.Standby = true; break;
                 case "--folder": o.Folder = a[++i]; break;
                 case "--wav": o.Wav = a[++i]; break;
                 case "--mic": o.Mic = a[++i]; break;

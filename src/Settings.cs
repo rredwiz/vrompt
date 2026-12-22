@@ -59,6 +59,11 @@ class Settings
 
 static class Log
 {
+    static readonly System.Diagnostics.Stopwatch since = System.Diagnostics.Stopwatch.StartNew();
+    static readonly bool steps = Environment.GetEnvironmentVariable("QR_STEPS") != null;
+    public static void Restart() => since.Restart();
+    /// <summary>Where the start spends its time; only with QR_STEPS set.</summary>
+    public static void Step(string s) { if (steps) Write($"  {since.ElapsedMilliseconds,5} ms {s}"); }
     static readonly object gate = new();
     public static string FilePath => Path.Combine(AppContext.BaseDirectory, "quick-record.log");
     /// <summary>Times and errors only, never what was said.</summary>

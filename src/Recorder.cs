@@ -38,7 +38,6 @@ sealed class Recorder : IDisposable
 
     public event Action<float>? Level;          // loudness of the voice, 0..1, about 20 times a second
     public event Action<short[]>? Voice;        // 16 kHz mono, from the first picture on
-    public Shots Shots { get; } = new();
     public bool MicAlive => micSource.Alive;
     public float LoudestVoice { get; private set; }
     public int Frames { get; private set; }
@@ -173,9 +172,11 @@ sealed class Recorder : IDisposable
                 return n;
             }
 
+            Log.Step("card ready");
             using var cursor = new Cursor(device, work);
-            Shots.Prepare(device, vdev, vctx, en, w, h, tw, th, rc.X, rc.Y, rc.W, rc.H);
+            Log.Step("mouse pointer ready");
             OpenWriter(device, w, h);
+            Log.Step("encoder ready");
 
             timer = Native.CreateWaitableTimerEx(0, null, 2, 0x1F0003);
             if (timer == 0) timer = Native.CreateWaitableTimerEx(0, null, 0, 0x1F0003);
@@ -214,16 +215,20 @@ sealed class Recorder : IDisposable
                 long now = Stopwatch.GetTimestamp();
                 if (t0 == 0)
                 {
-                    t0 = now;
+                    // The clock began with the key: what was said while the encoder opened belongs to the recording too.
+                    // The first picture simply stands for that half second.
+                    t0 = born;
+                    Log.Step("first picture");
                     sound = new Thread(Sound) { IsBackground = true, Name = "sound", Priority = ThreadPriority.AboveNormal };
                     sound.Start();
                     running.Set();
                 }
                 if (now >= Volatile.Read(ref stopAt)) break;
                 long i = (now - t0) * Fps / f;
+                if (index < 0) i = 0;
                 if (i > index)
                 {
-                    if (index >= 0 && i > index + 1) Late += (int)(i - index - 1);
+                    if (index > 0 && i > index + 1) Late += (int)(i - index - 1);
                     bool moved = cursor.Look(od.DesktopCoordinates.Left, od.DesktopCoordinates.Top, turned ? 0 : sw, turned ? 0 : sh);
                     if (changed || moved || current == null)
                     {
@@ -231,7 +236,6 @@ sealed class Recorder : IDisposable
                         if (cursor.Visible) { ctx.CopyResource(work, desk); cursor.Draw(); view = workIn; }
                         current = Next();
                         vctx.VideoProcessorBlt(vp, current.View, 0, 1, new[] { new VideoProcessorStream { Enable = true, InputSurface = view } }).CheckError();
-                        Shots.Take(view, i / (double)Fps);
                     }
                     using var sample = MediaFactory.MFCreateSample();
                     sample.AddBuffer(current.Buffer);

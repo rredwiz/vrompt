@@ -69,11 +69,13 @@ sealed unsafe class Pill
         int on = 1;
         Native.DwmSetWindowAttribute(hwnd, 17, ref on, 4); // host backdrop allowed
 
+        Log.Step("window");
         var opt = new Native.DispatcherQueueOptions { size = 12, threadType = 2, apartment = 0 };
         Marshal.ThrowExceptionForHR(Native.CreateDispatcherQueueController(opt, out _));
         comp = new Compositor();
         target = MakeTarget();
         graphics = MakeGraphics();
+        Log.Step("composition ready");
         dwrite = DWrite.DWriteCreateFactory<IDWriteFactory>(Vortice.DirectWrite.FactoryType.Shared);
         bodyFont = Font("Segoe UI Variable Text", FontWeight.Normal, 14);
         strongFont = Font("Segoe UI Variable Text", FontWeight.SemiBold, 14);
@@ -90,6 +92,7 @@ sealed unsafe class Pill
         easeIn = comp.CreateCubicBezierEasingFunction(new(0.7f, 0f), new(1f, 0.5f));
         easeBoth = comp.CreateCubicBezierEasingFunction(new(0.45f, 0f), new(0.55f, 1f));
 
+        Log.Step("fonts and colours");
         root = comp.CreateContainerVisual();
         root.Size = new(winW, winH);
         root.Opacity = 0;
