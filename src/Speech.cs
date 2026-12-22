@@ -70,10 +70,8 @@ static class SpeechProcess
         // nothing until the stop: about 0.7 GB of the card's memory, none of its time.
         var ready = Task.Factory.StartNew(() =>
         {
-            Thread.CurrentThread.Priority = ThreadPriority.Lowest;
             var p = new Parakeet(Path.GetFullPath(Path.Combine(models, "..", "engine")), Gguf(models), true, Vocabulary());
             p.Run(new float[16000]);
-            Thread.CurrentThread.Priority = ThreadPriority.Normal;
             return p;
         }, TaskCreationOptions.LongRunning);
 
@@ -123,7 +121,10 @@ static class SpeechProcess
             live += w.Elapsed.TotalSeconds;
         }
         var end = Stopwatch.StartNew();
-        new Thread(() => { Thread.Sleep(120_000); Process.GetCurrentProcess().Kill(); }) { IsBackground = true }.Start(); // never stay behind
+        // Now somebody waits for the text: behind a game or a busy computer it would take ten times as long.
+        Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.Normal;
+        int limit = 120_000 + (int)(fed / 16 / 5);
+        new Thread(() => { Thread.Sleep(limit); Process.GetCurrentProcess().Kill(); }) { IsBackground = true }.Start(); // never stay behind
         vad.Flush();
         DrainVad();
         segments.CompleteAdding();
