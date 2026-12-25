@@ -67,7 +67,10 @@ sealed unsafe class Parakeet : IDisposable
         for (int i = 0; i < n; i++)
         {
             WordInfo w; transcribe_word_init(&w);
-            if (transcribe_get_word(session, i, &w) == 0) words.Add((w.t0 / 1000.0, w.t1 / 1000.0, (Marshal.PtrToStringUTF8(w.text) ?? "").Trim()));
+            if (transcribe_get_word(session, i, &w) != 0) continue;
+            // The model can say a bare "start of a word" (token 941) with nothing behind it. The engine hands that out as a word without text.
+            string text = (Marshal.PtrToStringUTF8(w.text) ?? "").Trim();
+            if (text.Length > 0) words.Add((w.t0 / 1000.0, w.t1 / 1000.0, text));
         }
         return words;
     }
