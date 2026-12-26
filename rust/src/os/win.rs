@@ -46,3 +46,25 @@ pub fn game_on_screen() -> bool {
             && r.left <= m.rcMonitor.left && r.top <= m.rcMonitor.top && r.right >= m.rcMonitor.right && r.bottom >= m.rcMonitor.bottom
     }
 }
+
+/// For work nobody waits for.
+pub fn quiet_thread() {
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) };
+}
+
+pub fn monitor_under_mouse() -> isize {
+    unsafe {
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY).0 as isize
+    }
+}
+
+/// Real pixels on every screen, and text for whoever started this from a terminal.
+pub fn ready() {
+    use windows::Win32::UI::HiDpi::*;
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = windows::Win32::System::Console::AttachConsole(u32::MAX);
+    }
+}
