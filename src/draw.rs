@@ -29,7 +29,6 @@ impl Sheet {
         if self.shapes.last().is_some_and(|s| s.path(self.thick).is_none()) { self.shapes.pop(); }
     }
     pub fn undo(&mut self) { self.shapes.pop(); }
-    pub fn size(&self) -> (usize, usize) { (self.base.w, self.base.h) }
 
     pub fn picture(&self) -> Image {
         let mut out = self.base.clone();
