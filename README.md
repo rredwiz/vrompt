@@ -14,7 +14,9 @@ Show it, say it, paste it. Vrompt records your screen and your voice, turns what
 
 ![Drawing on the frozen screen](art/drawing.png)
 
-Clicking the tray icon starts and stops as well. The rest is in its menu: names and jargon it should know, 60 pictures a second, smaller files, computer sound, start with Windows.
+On a Mac the keys are **Ctrl+Cmd** with the same letters.
+
+Clicking the icon in the tray or menu bar starts and stops as well. The rest is in its menu (right click): names and jargon it should know, 60 pictures a second, smaller files, computer sound, start at login.
 
 ## What you paste
 
@@ -34,9 +36,9 @@ Every line has a sharp still in the folder next to the video. A line without one
 - Nothing leaves your computer: no account, no cloud, no telemetry. Only `setup` uses the internet, to fetch the models.
 - Text is written while you talk, so it is there about as soon as you stop. While a game or film fills the screen, that work waits until the stop.
 - An unchanged screen costs almost nothing. A page of code that scrolls half the time takes about 3 MB a minute at 1080p; games take more.
-- If the program or the computer dies, the video plays up to the last second or so, and the text and stills up to then are there.
+- If the program or the computer dies, the video plays up to the last second or so, and the stills up to then are there. The text can be up to about half a minute behind.
 - No recording is ever deleted.
-- "Only the window in front" is about the picture. Computer sound still records everything you hear; the tray menu turns it off.
+- "Only the window in front" is about the picture on Windows: computer sound still records everything you hear. On a Mac you get only the sound of that program. The menu turns computer sound off.
 - The speech models know English only.
 
 ## Build
@@ -51,7 +53,20 @@ After that, start `target/release/vrompt`. It needs the `.dll` files next to it,
 
 Recordings go to `Recordings` in your videos folder. `Folder` in `settings.json` changes that, and the keys; the file is in `%LOCALAPPDATA%\vrompt`, or next to the program if you put it there.
 
-**Mac:** not usable yet. The speech part builds and is tested there; recording the screen is being worked on.
+### Mac
+
+You need macOS 14 or newer and an Apple Silicon Mac. This builds it, fetches the models and makes the app:
+
+```
+cargo run --release -- setup && cargo run --release -- app
+```
+
+Move `target/release/Vrompt.app` to your Applications folder and open it. It has no Dock icon, only the one in the menu bar.
+
+- macOS asks for the microphone and for screen recording the first time. If one is missing, the pill says so, and the menu has an entry that takes you to the right page of System Settings.
+- The app is signed only on your own computer, so macOS sees every new build as another app and you have to allow both again.
+- Recordings go to `~/Movies/Recordings`. `settings.json` is in `~/Library/Application Support/vrompt`.
+- The pill is not in the video. While you draw, the mouse pointer stays in the frozen picture where it was.
 
 ## Tests
 
@@ -63,6 +78,8 @@ vrompt try-picture out.mp4 voice-48k-mono.wav 10      the video only
 python tests/drive.py vrompt.exe voice-48k-mono.wav out 3:mark 5:draw 6:test-draw 8:draw 12:stop
 python tests/tray.py vrompt.exe voice-48k-mono.wav out 20
 ```
+
+On a Mac, use `python3` and `target/release/vrompt`. `say -o voice-48k-mono.wav --data-format=LEI16@48000 "The button is too low."` makes a voice without playing it.
 
 ## Licence
 
