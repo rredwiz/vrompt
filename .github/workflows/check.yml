@@ -12,8 +12,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-      # The cache keeps what was built from the speech library, but not the library itself.
-      - run: cargo clean --release -p sherpa-onnx-sys
+      # The cache brings the folders of the speech library back empty, and its build script takes them for the real thing.
+      - run: rm -rf target/sherpa-onnx-prebuilt && cargo clean --release -p sherpa-onnx-sys
+        shell: bash
       - run: cargo test --release
       - run: cargo build --release
       - name: speech, start to end, with a computer voice
