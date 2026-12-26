@@ -22,3 +22,7 @@ pub fn no_window(_: &mut std::process::Command) {}
 pub fn game_on_screen() -> bool {
     false
 }
+
+pub fn quiet_thread() {}
+
+pub fn ready() {}

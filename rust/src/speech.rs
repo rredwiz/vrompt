@@ -401,8 +401,9 @@ impl Client {
         l
     }
 
-    pub fn lines(&self) -> Vec<Line> {
-        self.heard.0.lock().unwrap().lines.clone()
+    /// It ended although nobody told it to: there will be no text.
+    pub fn gone(&self) -> bool {
+        self.heard.0.lock().unwrap().done
     }
 }
 

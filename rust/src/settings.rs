@@ -19,7 +19,7 @@ pub struct Settings {
     pub folder: PathBuf,
     pub computer_sound: bool,
     pub only_window: bool,
-    /// HEVC instead of H.264: about a third smaller, but some old programs can't play it.
+    /// HEVC with a little less sharpness. Some old programs can't play it.
     pub smaller: bool,
     pub fps: u32,
     /// Names and jargon the recogniser should know.
@@ -97,6 +97,13 @@ impl Settings {
     }
 }
 
+/// One name a line; no empty ones and none twice.
+pub fn words_from(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for w in text.lines().map(str::trim).filter(|w| !w.is_empty()) { if !out.iter().any(|x| x == w) { out.push(w.into()) } }
+    out
+}
+
 /// Times and errors only, never what was said.
 pub fn log(s: &str) {
     use std::io::Write;
@@ -113,6 +120,11 @@ pub fn log(s: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_from_the_window() {
+        assert_eq!(words_from("Abyssal\r\n\r\n  Vrompt \nAbyssal"), ["Abyssal", "Vrompt"]);
+    }
 
     #[test]
     fn the_old_settings_file_still_works() {
