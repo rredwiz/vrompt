@@ -196,16 +196,22 @@ pub fn run() -> i32 {
 fn write(home: &Path, work: mpsc::Receiver<Job>, stopped: &AtomicBool) -> String {
     let words = Settings::load().words;
     let start = Instant::now();
-    let dir = home.join("engine");
-    let mut engine = Engine::load(&dir, &gguf(home), true, &words)
-        .or_else(|e| {
-            note(format!("graphics card: {e}; the processor does it"));
-            Engine::load(&dir, &gguf(home), false, &words)
-        })
-        .and_then(|mut e| e.run(&[0.0; RATE]).map(|_| e)) // warms it up
-        .inspect_err(|e| note(format!("no good model, the small one does it: {e}")))
-        .ok();
-    let loaded = start.elapsed().as_millis();
+    let (dir, model) = (home.join("engine"), gguf(home));
+    // Loaded on the side: after a new graphics driver the first time takes most of a minute, and nobody should wait for that.
+    let (tx, loading) = mpsc::channel();
+    std::thread::spawn(move || {
+        #[cfg(test_slow_model)]
+        std::thread::sleep(Duration::from_secs(60));
+        let e = Engine::load(&dir, &model, true, &words)
+            .or_else(|e| {
+                note(format!("graphics card: {e}; the processor does it"));
+                Engine::load(&dir, &model, false, &words)
+            })
+            .and_then(|mut e| e.run(&[0.0; RATE]).map(|_| e)) // warms it up
+            .inspect_err(|e| note(format!("no good model, the small one does it: {e}")));
+        let _ = tx.send(e.ok());
+    });
+    let (mut engine, mut arrived, mut loaded, mut since_stop) = (None::<Engine>, false, 0, None);
     let mut small: Option<Option<OfflineRecognizer>> = None;
     let (mut text, mut pieces, mut filled, mut failed, mut waited, mut busy) = (Text::default(), 0, 0, 0, Duration::ZERO, Duration::ZERO);
     let mut after_stop = 0;
@@ -218,6 +224,14 @@ fn write(home: &Path, work: mpsc::Receiver<Job>, stopped: &AtomicBool) -> String
         waited += t.elapsed();
         after_stop += stopped.load(SeqCst) as usize;
         let t = Instant::now();
+        while !arrived {
+            match loading.recv_timeout(Duration::from_millis(100)) {
+                Ok(e) => (engine, arrived, loaded) = (e, true, start.elapsed().as_millis()),
+                Err(mpsc::RecvTimeoutError::Disconnected) => arrived = true,
+                Err(_) if stopped.load(SeqCst) && since_stop.get_or_insert(Instant::now()).elapsed() > Duration::from_secs(4) => break,
+                Err(_) => {}
+            }
+        }
         let place = || format!("piece {pieces} at {}", clock(job.piece.at()));
         let good = match engine.as_mut().map(|e| e.run(&job.pcm)) {
             Some(Ok(w)) => Some(w),
@@ -250,8 +264,22 @@ fn write(home: &Path, work: mpsc::Receiver<Job>, stopped: &AtomicBool) -> String
     }
     text.close();
     send(&Said::Lines { lines: lines(&text.words) });
-    let by = engine.map_or("small model".into(), |e| format!("parakeet unified on {}", e.backend));
+    let by = match &engine {
+        Some(e) => format!("parakeet unified on {}", e.backend),
+        None if arrived || pieces == 0 => "small model".into(),
+        None => "small model, the good one was not ready in time".into(),
+    };
     format!("{by}, loaded in {loaded} ms, {pieces} pieces in {} ms, {after_stop} after the stop, waited {} s for a game, {filled} from the small model, {failed} failed", busy.as_millis(), waited.as_secs())
+}
+
+/// The first time, the graphics driver translates the model's programs for this card. Better now than in the first recording.
+pub fn warm_up() -> Result<String, String> {
+    let home = speech_home();
+    let words = Settings::load().words;
+    let mut e = Engine::load(&home.join("engine"), &gguf(&home), true, &words).or_else(|_| Engine::load(&home.join("engine"), &gguf(&home), false, &words))?;
+    for s in [1, 4, 9, 15] { e.run(&vec![0.0; s * RATE])?; }
+    if online(&home.join("models")).is_none() || offline(&home.join("models")).is_none() { return Err("the small models do not load".into()) }
+    Ok(format!("parakeet unified on {}", e.backend))
 }
 
 fn draft(m: &OfflineRecognizer, pcm: &[f32]) -> Option<Vec<Word>> {

@@ -8,6 +8,7 @@ mod note;
 mod os;
 mod pieces;
 mod settings;
+mod setup;
 mod sound;
 mod speech;
 mod still;
@@ -22,6 +23,7 @@ fn main() {
     let a: Vec<&str> = a.iter().map(String::as_str).collect();
     let r = match a[..] {
         ["asr"] => std::process::exit(speech::run()),
+        ["setup"] => setup::run(),
         ["try", file] => speech::try_wav(file, 1.0),
         ["try", file, speed] => speech::try_wav(file, speed.parse().unwrap_or(1.0)),
         #[cfg(windows)]
@@ -34,7 +36,7 @@ fn main() {
         [] | ["--tray"] => std::process::exit(win::tray::run(a.is_empty())),
         #[cfg(windows)]
         ["try-picture", file, wav, seconds, ref more @ ..] => try_picture(file, wav, seconds.parse().unwrap_or(5.0), more),
-        _ => Err("vrompt try voice-16k-mono.wav [speed]".into()),
+        _ => Err("vrompt [--tray | --quit | setup | try voice-16k-mono.wav [speed]]".into()),
     };
     if let Err(e) = r {
         eprintln!("{e}");
