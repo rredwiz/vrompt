@@ -1,0 +1,24 @@
+name: check
+on:
+  push: { branches: [main] }
+  pull_request:
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix: { os: [windows-latest, macos-latest] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release
+      - run: cargo build --release
+      - name: speech, start to end, with a computer voice
+        if: runner.os == 'macOS'
+        env: { VROMPT_HOME: "${{ github.workspace }}/speech" }
+        run: |
+          ./target/release/vrompt setup
+          say -o voice.wav --data-format=LEI16@16000 "The button on the left is five pixels too low. Please fix the menu first, and then the water."
+          ./target/release/vrompt try voice.wav | tee said.txt
+          grep -qi "pixels too low" said.txt && grep -qi "fix the menu first" said.txt

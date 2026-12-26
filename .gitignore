@@ -1,8 +1,10 @@
-bin/
-obj/
-models/
-app/
+/target/
+/app*/
+/models/
+/engine/
+# never a recording, a transcript, a log or somebody's settings
+*.mp4
+*.wav
 *.log
-
-app-new/
-engine/
+settings.json
+/Recordings/
