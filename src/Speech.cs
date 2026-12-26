@@ -49,17 +49,25 @@ static class SpeechProcess
         var phrases = new List<Phrase>();
         var drafting = new Thread(() =>
         {
-            using var offline = Offline(models);
+            // Without the draft there is still the good text, so nothing here may end the program.
+            OfflineRecognizer? offline = null;
+            try { offline = Offline(models); } catch (Exception e) { Send(new { t = "note", text = "no draft: " + Careful.Where(e) }); }
             foreach (var p in segments.GetConsumingEnumerable())
             {
-                using var s = offline.CreateStream();
-                s.AcceptWaveform(16000, p.Sound);
-                offline.Decode(s);
-                var r = s.Result;
-                p.Words = OnTime(Sentences.FromTokens(p.From / 16000.0, r.Tokens, r.Timestamps), new() { p }, 0.1);
-                foreach (var l in Sentences.Lines(p.Words)) Send(new { t = "draft", l.at, l.text });
-                p.Sound = Array.Empty<float>();
+                try
+                {
+                    if (offline == null) continue;
+                    using var s = offline.CreateStream();
+                    s.AcceptWaveform(16000, p.Sound);
+                    offline.Decode(s);
+                    var r = s.Result;
+                    p.Words = Careful.OnTime(Sentences.FromTokens(p.From / 16000.0, r.Tokens, r.Timestamps), new() { p }, 0.1);
+                    foreach (var l in Sentences.Lines(p.Words)) Send(new { t = "draft", l.at, l.text });
+                }
+                catch (Exception e) { Send(new { t = "note", text = $"draft at {p.From / 16000.0:0.0} s: {Careful.Where(e)}" }); }
+                finally { p.Sound = Array.Empty<float>(); }
             }
+            offline?.Dispose();
         }) { IsBackground = true };
         drafting.Start();
         using var online = Online(models);
@@ -128,12 +136,13 @@ static class SpeechProcess
         vad.Flush();
         DrainVad();
         segments.CompleteAdding();
-        string by = "draft";
+        string by;
         List<Word> words;
-        try { words = Careful(ready, whole, phrases, drafting, out by); }
+        try { words = Good(ready, whole, phrases, drafting, s => Send(new { t = "note", text = s }), out by); }
         catch (Exception e)
         {
-            Send(new { t = "note", text = e.Message });
+            by = "the draft";
+            Send(new { t = "note", text = "no good text, draft used: " + Careful.Where(e) });
             drafting.Join();
             words = phrases.SelectMany(p => p.Words).ToList();
         }
@@ -145,13 +154,8 @@ static class SpeechProcess
         return 0;
     }
 
-    class Phrase { public int From, To; public float[] Sound = Array.Empty<float>(); public List<Word> Words = new(); }
-
-    /// <summary>
-    /// The whole recording again with Parakeet Unified. Phrases are put together to pieces of up to 15 s: enough around a
-    /// word to understand it, and not so much that the model starts to skip.
-    /// </summary>
-    static List<Word> Careful(Task<Parakeet> ready, List<float[]> whole, List<Phrase> phrases, Thread drafting, out string by)
+    /// <summary>The whole recording again with Parakeet Unified.</summary>
+    static List<Word> Good(Task<Parakeet> ready, List<float[]> whole, List<Phrase> phrases, Thread drafting, Action<string> note, out string by)
     {
         by = "nothing said";
         if (phrases.Count == 0) return new();
@@ -161,59 +165,10 @@ static class SpeechProcess
         var pcm = new float[whole.Sum(x => x.Length)];
         int o = 0;
         foreach (var c in whole) { c.CopyTo(pcm, o); o += c.Length; }
-        var pieces = new List<List<Phrase>>();
-        foreach (var p in phrases)
-        {
-            if (pieces.Count > 0 && p.To - pieces[^1][0].From <= 15 * 16000 && p.From - pieces[^1][^1].To <= 16000) pieces[^1].Add(p);
-            else pieces.Add(new() { p });
-        }
-        var said = new List<List<Word>>();
-        int before = 0;
-        foreach (var piece in pieces)
-        {
-            // A little room around it, but never into the neighbour's words.
-            int from = Math.Max(before, piece[0].From - 6400), to = Math.Min(pcm.Length, piece[^1].To + 4800);
-            before = piece[^1].To;
-            said.Add(OnTime(parakeet.Run(pcm.AsSpan(from, to - from)).Select(x => new Word(from / 16000.0 + x.at, from / 16000.0 + x.end, x.text)).ToList(), piece, 0.3));
-        }
-        drafting.Join();
-        var all = new List<Word>(); int filled = 0;
-        for (int i = 0; i < pieces.Count; i++)
-        {
-            // Now and then it leaves a whole phrase out. The draft heard it, so take the draft there.
-            var draft = pieces[i].SelectMany(p => p.Words).ToList();
-            bool skipped = draft.Count >= 4 && said[i].Count * 2 < draft.Count;
-            if (skipped) filled++;
-            var part = skipped ? draft : said[i];
-            if (part.Count == 0) continue;
-            // A piece often comes without its last full stop. A capital after the pause says that there was one.
-            if (all.Count > 0 && char.IsUpper(part[0].Text[0]) && !part[0].Text.StartsWith("I'") && part[0].Text != "I") Close(all);
-            all.AddRange(part);
-        }
-        if (all.Count > 0) Close(all);
-        by = $"parakeet unified on {parakeet.Backend}, waited {loaded} ms for it, done in {w.ElapsedMilliseconds} ms, {pieces.Count} pieces, {filled} from the draft";
+        var (all, pieces, filled, failed) = Careful.Text(phrases, pcm.Length,
+            (from, to) => parakeet.Run(pcm.AsSpan(from, to - from)).Select(x => new Word(x.at, x.end, x.text)).ToList(), drafting.Join, note);
+        by = $"parakeet unified on {parakeet.Backend}, waited {loaded} ms for it, done in {w.ElapsedMilliseconds} ms, {pieces} pieces, {filled} from the draft, {failed} failed";
         return all;
-    }
-
-    /// <summary>
-    /// The models name a word a little late. Where a phrase begins is known much better, from the voice itself, and that is the
-    /// time a line gets; so the text and the clock in the video agree.
-    /// </summary>
-    static List<Word> OnTime(List<Word> words, List<Phrase> phrases, double late)
-    {
-        var l = words.Select(x => x with { At = Math.Max(0, x.At - late), End = Math.Max(0, x.End - late) }).ToList();
-        foreach (var p in phrases)
-        {
-            double begin = p.From / 16000.0;
-            int i = words.FindIndex(x => x.At >= begin);
-            if (i >= 0 && words[i].At < begin + 1.2) l[i] = l[i] with { At = begin, End = Math.Max(begin, l[i].End) };
-        }
-        return l;
-    }
-
-    static void Close(List<Word> w)
-    {
-        if (char.IsLetterOrDigit(w[^1].Text[^1])) w[^1] = w[^1] with { Text = w[^1].Text + "." };
     }
 
     /// <summary>T3 Code's own file if it is there, else the copy of this program.</summary>
