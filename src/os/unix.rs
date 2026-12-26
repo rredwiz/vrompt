@@ -23,6 +23,15 @@ pub fn game_on_screen() -> bool {
     false
 }
 
-pub fn quiet_thread() {}
+/// For work nobody waits for.
+pub fn quiet_thread() {
+    #[cfg(target_os = "macos")]
+    unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0) };
+}
+
+#[cfg(target_os = "macos")]
+pub fn monitor_under_mouse() -> isize {
+    crate::mac::window::screen_under_mouse()
+}
 
 pub fn ready() {}

@@ -53,6 +53,7 @@ const MATRIX: [u32; 9] = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000];
 const MDAT_AT: u64 = 32; // after ftyp
 
 /// The units of an access unit in "start code" form, without the codes.
+#[cfg(any(windows, test))]
 fn units(b: &[u8]) -> Vec<&[u8]> {
     let mut at: Vec<(usize, usize)> = Vec::new(); // code begins, unit begins
     let mut i = 0;
@@ -63,6 +64,18 @@ fn units(b: &[u8]) -> Vec<&[u8]> {
         } else { i += 1 }
     }
     (0..at.len()).map(|k| &b[at[k].1..at.get(k + 1).map_or(b.len(), |n| n.0)]).filter(|u| !u.is_empty()).collect()
+}
+
+/// The same from the form Apple's encoder gives: every unit behind its length, 4 bytes.
+#[cfg(any(target_os = "macos", test))]
+pub fn measured(mut b: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    while let Some((n, rest)) = b.split_first_chunk() {
+        let (u, next) = rest.split_at((u32::from_be_bytes(*n) as usize).min(rest.len()));
+        if !u.is_empty() { out.push(u) }
+        b = next;
+    }
+    out
 }
 
 impl Codec {
@@ -165,14 +178,17 @@ impl Writer {
     }
 
     /// One picture as the encoder gives it (with start codes), at its time in 1/90000 s. It lasts until the next one comes.
-    pub fn picture(&mut self, at: u64, data: &[u8]) -> Result<()> {
-        let us = units(data);
+    #[cfg(any(windows, test))]
+    pub fn picture(&mut self, at: u64, data: &[u8]) -> Result<()> { self.picture_units(at, &units(data)) }
+
+    /// The same, already taken apart. A full picture brings its setup units along.
+    pub fn picture_units(&mut self, at: u64, us: &[&[u8]]) -> Result<()> {
         if self.config.is_none() {
-            self.config = self.codec.config(&us);
+            self.config = self.codec.config(us);
             if self.config.is_none() { return Ok(()) } // nothing can show a picture before the setup
         }
         let key = us.iter().any(|u| self.codec.is_key(u));
-        let mut b = Vec::with_capacity(data.len() + 8);
+        let mut b = Vec::with_capacity(us.iter().map(|u| u.len() + 4).sum());
         for u in us.iter().filter(|u| !self.codec.is_setup(u)) { put!(b, u.len() as u32); b.extend(*u) }
         self.release(at);
         self.held = Some((at.max(self.video.end), b, key));
@@ -362,5 +378,11 @@ mod tests {
             b.extend([0, 0, 1, 0x41, 5]);
             assert_eq!(units(&b).len(), 2, "{n}");
         }
+    }
+    #[test]
+    fn units_behind_their_length() {
+        assert_eq!(measured(&[0, 0, 0, 2, 0x65, 7, 0, 0, 0, 0, 0, 0, 0, 1, 0x41]), [&[0x65u8, 7][..], &[0x41]]);
+        assert_eq!(measured(&[0, 0, 0, 9, 0x65, 7]), [&[0x65u8, 7][..]]); // cut short: what is there
+        assert!(measured(&[0, 0]).is_empty());
     }
 }

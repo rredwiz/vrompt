@@ -1,9 +1,9 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
-#[cfg(windows)]
 mod draw;
 mod engine;
+#[cfg(target_os = "macos")]
+mod mac;
 mod mp4;
-#[cfg(windows)]
 mod note;
 mod os;
 mod pieces;
@@ -17,6 +17,11 @@ mod time;
 mod win;
 mod words;
 
+#[cfg(target_os = "macos")]
+use mac as here;
+#[cfg(windows)]
+use win as here;
+
 fn main() {
     os::ready();
     let a: Vec<String> = std::env::args().skip(1).collect();
@@ -26,15 +31,14 @@ fn main() {
         ["setup"] => setup::run(),
         ["try", file] => speech::try_wav(file, 1.0),
         ["try", file, speed] => speech::try_wav(file, speed.parse().unwrap_or(1.0)),
-        #[cfg(windows)]
-        ["session", ref more @ ..] => std::process::exit(win::session::run(more)),
-        #[cfg(windows)]
-        ["copylast", ref more @ ..] => std::process::exit(win::session::copy_last(more)),
-        #[cfg(windows)]
-        ["--quit"] => { win::tray::quit_running(); Ok(()) }
-        #[cfg(windows)]
-        [] | ["--tray"] => std::process::exit(win::tray::run(a.is_empty())),
-        #[cfg(windows)]
+        ["session", ref more @ ..] => std::process::exit(here::session::run(more)),
+        ["copylast", ref more @ ..] => std::process::exit(here::session::copy_last(more)),
+        #[cfg(target_os = "macos")]
+        ["app"] => mac::bundle::run(),
+        #[cfg(target_os = "macos")]
+        ["allowed"] => { mac::allowed::tell(); Ok(()) }
+        ["--quit"] => { here::tray::quit_running(); Ok(()) }
+        [] | ["--tray"] => std::process::exit(here::tray::run(a.is_empty())),
         ["try-picture", file, wav, seconds, ref more @ ..] => try_picture(file, wav, seconds.parse().unwrap_or(5.0), more),
         _ => Err("vrompt [--tray | --quit | setup | try voice-16k-mono.wav [speed]]".into()),
     };
@@ -46,23 +50,24 @@ fn main() {
 
 /// Test: a made-up picture and a wav instead of screen and microphone. No window, no sound, no clipboard.
 /// More: "hevc", "60" (pictures a second), "pause" (one second of it), "still" (one in the middle), "die" (no proper end).
-#[cfg(windows)]
 fn try_picture(file: &str, wav: &str, seconds: f64, more: &[&str]) -> Result<(), String> {
     use std::{sync::atomic::Ordering::SeqCst, time::Duration};
     let has = |x: &str| more.contains(&x);
-    let plan = win::record::Plan {
+    let plan = here::record::Plan {
         file: file.into(), monitor: os::monitor_under_mouse(), window: None, computer_sound: false,
         codec: if has("hevc") { mp4::Codec::Hevc } else { mp4::Codec::H264 }, fps: if has("60") { 60 } else { 30 },
         voice: Some(speech::wav(wav)?.0), made: true,
+        #[cfg(target_os = "macos")]
+        own: false,
     };
-    let mut r = win::record::Recorder::start(plan, |_| {})?;
+    let mut r = here::record::Recorder::start(plan, |_| {})?;
     let half = Duration::from_secs_f64(seconds / 2.0);
     std::thread::sleep(half);
-    if has("still") { r.want(win::record::Want::Still(std::path::Path::new(file).with_extension("jpg"))) }
+    if has("still") { r.want(here::record::Want::Still(std::path::Path::new(file).with_extension("jpg"))) }
     if has("pause") {
-        r.clock.pause(win::now());
+        r.clock.pause(here::now());
         std::thread::sleep(Duration::from_secs(1));
-        r.clock.go_on(win::now());
+        r.clock.go_on(here::now());
     }
     std::thread::sleep(half);
     if has("die") { os::leave_now() }
