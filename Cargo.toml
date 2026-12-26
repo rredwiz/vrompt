@@ -2,6 +2,7 @@
 name = "vrompt"
 version = "2.0.0"
 edition = "2024"
+license = "MIT"
 description = "Records the screen and your voice, and puts both on the clipboard for a coding agent."
 publish = false
 

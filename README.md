@@ -64,7 +64,11 @@ python tests/drive.py vrompt.exe voice-48k-mono.wav out 3:mark 5:draw 6:test-dra
 python tests/tray.py vrompt.exe voice-48k-mono.wav out 20
 ```
 
-## Models, engine and their licences
+## Licence
+
+Vrompt itself is under the [MIT licence](LICENSE). The models and engines have their own:
+
+### Models, engine and their licences
 
 `setup` fetches these from their official places and checks each by its checksum. None of them is in this repository.
 
