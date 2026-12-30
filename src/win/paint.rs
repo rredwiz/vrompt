@@ -183,3 +183,44 @@ impl Stamp {
         unsafe { self.ctx.CopySubresourceRegion(&self.desk, 0, 0, self.corner.top, 0, &self.clean, 0, None) }
     }
 }
+
+/// Rasterizes a single line of text at `px` pixels into an anti-aliased alpha mask `(width, height, alpha)`.
+pub fn rasterize_text(text: &str, px: f32) -> Option<(usize, usize, Vec<u8>)> {
+    if text.is_empty() {
+        return None;
+    }
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        if dc.is_invalid() {
+            return None;
+        }
+        let h_px = -(px.round().max(10.0) as i32);
+        let font = CreateFontW(h_px, 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, 0, w!("Segoe UI"));
+        let old_font = SelectObject(dc, font.into());
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let mut sz = SIZE::default();
+        let _ = GetTextExtentPoint32W(dc, &wide, &mut sz);
+        let (w, h) = ((sz.cx + 4).max(1), (sz.cy + 4).max(1));
+        let Ok((bmp, bits)) = dib(w, h) else {
+            SelectObject(dc, old_font);
+            let _ = DeleteObject(font.into());
+            let _ = DeleteDC(dc);
+            return None;
+        };
+        let old_bmp = SelectObject(dc, bmp.into());
+        std::slice::from_raw_parts_mut(bits, (w * h * 4) as usize).fill(0);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, COLORREF(0x00FF_FFFF));
+        let mut r = RECT { left: 2, top: 2, right: w, bottom: h };
+        let _ = DrawTextW(dc, &mut wide.clone(), &mut r, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+        let _ = GdiFlush();
+        let src = std::slice::from_raw_parts(bits, (w * h * 4) as usize);
+        let alpha: Vec<u8> = src.chunks_exact(4).map(|p| p[0].max(p[1]).max(p[2])).collect();
+        SelectObject(dc, old_bmp);
+        SelectObject(dc, old_font);
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteObject(font.into());
+        let _ = DeleteDC(dc);
+        Some((w as usize, h as usize, alpha))
+    }
+}

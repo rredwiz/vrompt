@@ -16,10 +16,10 @@ impl Default for Track {
 impl Track {
     pub fn written(&self) -> i64 { self.0.lock().unwrap().end }
 
-    /// Puts a packet where its time stamp says. Up to 20 ms of difference is only jitter and is joined seamlessly.
+    /// Puts a packet where its time stamp says. Up to 50 ms of difference is only jitter and is joined seamlessly.
     pub fn put(&self, at: i64, sound: &[[f32; 2]]) {
         let mut r = self.0.lock().unwrap();
-        let mut pos = if (at - r.end).abs() <= 960 { r.end } else { at };
+        let mut pos = if (at - r.end).abs() <= 2400 { r.end } else { at };
         let skip = (r.end - pos).clamp(0, sound.len() as i64);
         pos += skip;
         if skip as usize == sound.len() { return }
@@ -40,7 +40,7 @@ impl Track {
     }
 }
 
-/// 48 kHz stereo to 16 kHz mono, with a proper low pass.
+/// 48 kHz stereo to 16 kHz mono float32, with a proper low pass.
 pub struct Thinner { h: [f32; 63], past: Vec<f32> }
 
 impl Default for Thinner {
@@ -58,9 +58,11 @@ impl Default for Thinner {
 }
 
 impl Thinner {
-    pub fn take(&mut self, sound: &[[f32; 2]]) -> Vec<i16> {
+    pub fn take(&mut self, sound: &[[f32; 2]]) -> Vec<f32> {
         self.past.extend(sound.iter().map(|s| (s[0] + s[1]) * 0.5));
-        let out = (0..sound.len() / 3).map(|k| to16(self.h.iter().zip(&self.past[k * 3..]).map(|(a, b)| a * b).sum())).collect();
+        let out = (0..sound.len() / 3)
+            .map(|k| self.h.iter().zip(&self.past[k * 3..]).map(|(a, b)| a * b).sum::<f32>().clamp(-1.0, 1.0))
+            .collect();
         self.past.drain(..sound.len());
         out
     }
@@ -96,8 +98,8 @@ mod tests {
     #[test]
     fn thinner_keeps_low_and_drops_high_tones() {
         let tone = |hz: f32| (0..4800).map(|i| [(i as f32 * hz * std::f32::consts::TAU / 48000.0).sin() * 0.5; 2]).collect::<Vec<_>>();
-        let peak = |hz| Thinner::default().take(&tone(hz))[100..].iter().map(|v| v.unsigned_abs()).max().unwrap();
-        assert!(peak(1000.0) > 15000);
-        assert!(peak(12000.0) < 300);
+        let peak = |hz| Thinner::default().take(&tone(hz))[100..].iter().map(|v| v.abs()).fold(0f32, f32::max);
+        assert!(peak(1000.0) > 0.45);
+        assert!(peak(12000.0) < 0.01);
     }
 }

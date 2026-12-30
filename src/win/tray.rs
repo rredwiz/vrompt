@@ -1,4 +1,5 @@
 //! What runs all the time: a tray icon and the global keys. It starts a session per recording.
+use super::audio::{default_microphone_name, microphones};
 use super::window::{front_window, make, personal};
 use crate::settings::{APP, Settings, log};
 use std::cell::RefCell;
@@ -78,6 +79,11 @@ pub fn run(record_now: bool) -> i32 {
         dark_menus();
         let Ok(hwnd) = make(PCWSTR(class().as_ptr()), proc, WS_EX_TOOLWINDOW, WS_POPUP, RECT::default(), None) else { return 1 };
         let mut t = Tray { hwnd, created: RegisterWindowMessageW(w!("TaskbarCreated")), set: Settings::load(), key: String::new(), session: None, ready: None, phase: Phase::Idle, number: 0, quitting: false, icon: HICON::default(), names: None };
+        if test().is_none() && t.set.start_at_login.is_none() {
+            start_with_windows(true);
+            t.set.start_at_login = Some(true);
+            if let Err(e) = t.set.save() { log(&format!("settings: {e}")) }
+        }
         t.take_keys();
         t.show(NIM_ADD);
         log(&format!("tray started, key: {}", if t.key.is_empty() { "none free" } else { &t.key }));
@@ -305,29 +311,52 @@ unsafe fn menu(h: HWND, x: i32, y: i32) {
         let Some((set, phase, key)) = TRAY.with_borrow(|t| t.as_ref().map(|t| (t.set.clone(), t.phase, t.key.clone()))) else { return };
         let Ok(m) = CreatePopupMenu() else { return };
         let busy = matches!(phase, Phase::Starting | Phase::Recording | Phase::Paused);
-        let item = |id: usize, s: String, on: bool| { let _ = AppendMenuW(m, if on { MF_CHECKED } else { MF_STRING }, id, &HSTRING::from(s)); };
-        let line = || { let _ = AppendMenuW(m, MF_SEPARATOR, 0, None); };
+        let add = |menu: HMENU, id: usize, s: String, on: bool| {
+            let _ = AppendMenuW(menu, if on { MF_CHECKED } else { MF_STRING }, id, &HSTRING::from(s));
+        };
+        let line = |menu: HMENU| { let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None); };
+        let mics = if busy { Vec::new() } else { microphones() };
         if busy {
-            item(1, format!("Stop recording\t{key}"), false);
-            item(11, format!("{}\t{}", if phase == Phase::Paused { "Go on" } else { "Pause" }, set.pause_key), false);
-            item(12, format!("Mark this\t{}", set.mark_key), false);
-            item(13, format!("Freeze and draw\t{}", set.draw_key), false);
+            add(m, 1, format!("Stop Recording\t{key}"), false);
+            add(m, 13, format!("Freeze && Draw\t{}", set.draw_key), false);
+            add(m, 11, format!("{}\t{}", if phase == Phase::Paused { "Resume" } else { "Pause" }, set.pause_key), false);
         } else {
-            item(1, format!("Record\t{key}"), false);
-            item(2, format!("Record only the window in front\t{}", set.window_key), false);
+            add(m, 1, format!("Record Screen\t{key}"), false);
+            add(m, 2, format!("Record Window\t{}", set.window_key), false);
+            line(m);
+            add(m, 3, "Open Recordings".into(), false);
+            add(m, 4, "Copy Last Recording".into(), false);
+            line(m);
+
+            if let Ok(mic_menu) = CreatePopupMenu() {
+                let def_label = match default_microphone_name() {
+                    Some(n) => format!("System default ({n})"),
+                    None => "System default".into(),
+                };
+                let selected_present = set.microphone.as_deref().is_some_and(|id| mics.iter().any(|d| d.id == id));
+                add(mic_menu, 100, def_label, set.microphone.is_none() || !selected_present);
+                if !mics.is_empty() {
+                    line(mic_menu);
+                    for (idx, d) in mics.iter().enumerate() {
+                        let on = set.microphone.as_deref() == Some(d.id.as_str());
+                        add(mic_menu, 101 + idx, d.name.clone(), on);
+                    }
+                }
+                let _ = AppendMenuW(m, MF_POPUP, mic_menu.0 as usize, &HSTRING::from("Microphone"));
+            }
+
+            if let Ok(set_menu) = CreatePopupMenu() {
+                add(set_menu, 6, "Computer sound".into(), set.computer_sound);
+                add(set_menu, 7, "60 fps".into(), set.fps == 60);
+                add(set_menu, 8, "Smaller files (HEVC)".into(), set.smaller);
+                add(set_menu, 10, "Start with Windows".into(), starts_with_windows());
+                line(set_menu);
+                add(set_menu, 9, "Custom vocabulary…".into(), false);
+                let _ = AppendMenuW(m, MF_POPUP, set_menu.0 as usize, &HSTRING::from("Settings"));
+            }
         }
-        line();
-        item(3, "Open the recordings folder".into(), false);
-        item(4, "Copy the last one again".into(), false);
-        line();
-        item(5, "Always only the window in front".into(), set.only_window);
-        item(6, "Computer sound".into(), set.computer_sound);
-        item(7, "60 pictures a second".into(), set.fps == 60);
-        item(8, "Smaller files".into(), set.smaller);
-        item(9, "Names and jargon…".into(), false);
-        line();
-        item(10, "Start with Windows".into(), starts_with_windows());
-        item(20, "Quit".into(), false);
+        line(m);
+        add(m, 20, "Quit".into(), false);
         let _ = SetForegroundWindow(h);
         let c = TrackPopupMenuEx(m, (TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON).0, x, y, h, None).0;
         let _ = DestroyMenu(m);
@@ -339,16 +368,30 @@ unsafe fn menu(h: HWND, x: i32, y: i32) {
                 2 => t.toggle(true),
                 3 => { let _ = std::fs::create_dir_all(&t.set.folder); let _ = Command::new("explorer.exe").arg(&t.set.folder).spawn(); }
                 4 => if t.session.is_none() && let Some(p) = launch(&["copylast"]) { t.watch(p) },
-                5..=8 => {
-                    match c { 5 => t.set.only_window ^= true, 6 => t.set.computer_sound ^= true, 7 => t.set.fps = if t.set.fps == 60 { 30 } else { 60 }, _ => t.set.smaller ^= true }
+                6..=8 => {
+                    match c { 6 => t.set.computer_sound ^= true, 7 => t.set.fps = if t.set.fps == 60 { 30 } else { 60 }, _ => t.set.smaller ^= true }
                     if let Err(e) = t.set.save() { log(&format!("settings: {e}")) }
                 }
                 9 => names(t),
-                10 => start_with_windows(!starts_with_windows()),
+                10 => {
+                    let next = !starts_with_windows();
+                    start_with_windows(next);
+                    t.set.start_at_login = Some(next);
+                    if let Err(e) = t.set.save() { log(&format!("settings: {e}")) }
+                }
                 11 => t.send("pause"),
-                12 => t.send("mark"),
                 13 => t.send("draw"),
                 20 => t.quit(),
+                100 => {
+                    t.set.microphone = None;
+                    if let Err(e) = t.set.save() { log(&format!("settings: {e}")) }
+                }
+                c if c >= 101 => {
+                    if let Some(d) = mics.get((c - 101) as usize) {
+                        t.set.microphone = Some(d.id.clone());
+                        if let Err(e) = t.set.save() { log(&format!("settings: {e}")) }
+                    }
+                }
                 _ => {}
             }
         });
@@ -367,7 +410,7 @@ fn names(t: &mut Tray) {
         let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
         let r = RECT { left: (sw - w) / 2, top: (sh - h) / 2, right: (sw + w) / 2, bottom: (sh + h) / 2 };
         let Ok(win) = make(w!("VromptNames"), names_proc, WS_EX_TOPMOST, WS_CAPTION | WS_SYSMENU, r, None) else { return };
-        let _ = SetWindowTextW(win, w!("Names and jargon"));
+        let _ = SetWindowTextW(win, w!("Custom vocabulary"));
         let mut c = RECT::default();
         let _ = GetClientRect(win, &mut c);
         let font = CreateFontW(-px(15), 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Segoe UI"));
@@ -377,7 +420,7 @@ fn names(t: &mut Tray) {
             c
         };
         let m = px(14);
-        child(w!("STATIC"), "One name or word a line, spelled the way it should be written.", 0, 0, m, m, c.right - 2 * m, px(40));
+        child(w!("STATIC"), "Optional: add names, code terms, or jargon (one per line) to help voice recognition spell them right.", 0, 0, m, m, c.right - 2 * m, px(44));
         let edit = child(w!("EDIT"), &t.set.words.join("\r\n"), (ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL) as u32 | WS_VSCROLL.0 | WS_TABSTOP.0, 100, m, m + px(44), c.right - 2 * m, c.bottom - px(120));
         child(w!("BUTTON"), "Save", WS_TABSTOP.0, 1, c.right - m - px(100), c.bottom - px(46), px(100), px(32));
         let _ = ShowWindow(win, SW_SHOW);

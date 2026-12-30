@@ -30,12 +30,15 @@ fn make(from: &Path, app: &Path) -> Result<(), String> {
     let (bin, res) = (app.join("Contents/MacOS"), app.join("Contents/Resources"));
     std::fs::create_dir_all(&bin).and_then(|_| std::fs::create_dir_all(&res)).map_err(e)?;
     std::fs::copy(std::env::current_exe().map_err(e)?, bin.join("vrompt")).map_err(e)?;
-    let mut libraries = 0;
-    for f in std::fs::read_dir(from).map_err(e)?.flatten().map(|f| f.path()).filter(|f| f.extension().is_some_and(|x| x == "dylib")) {
-        std::fs::copy(&f, bin.join(f.file_name().unwrap())).map_err(e)?;
-        libraries += 1;
+    // Copy any engine dylibs placed next to the binary (otherwise Vrompt uses ~/Library/Application Support/vrompt/engine).
+    let engine_src = from.join("engine");
+    if engine_src.is_dir() {
+        let engine_dst = bin.join("engine");
+        std::fs::create_dir_all(&engine_dst).map_err(e)?;
+        for f in std::fs::read_dir(&engine_src).map_err(e)?.flatten().map(|f| f.path()).filter(|f| f.extension().is_some_and(|x| x == "dylib")) {
+            std::fs::copy(&f, engine_dst.join(f.file_name().unwrap())).map_err(e)?;
+        }
     }
-    if libraries == 0 { return Err(format!("the speech libraries are not in {}", from.display())) }
     std::fs::write(res.join("vrompt.icns"), include_bytes!("../../art/vrompt.icns")).map_err(e)?;
     std::fs::write(res.join("LICENSE"), include_str!("../../LICENSE")).map_err(e)?;
     std::fs::write(app.join("Contents/Info.plist"), plist()).map_err(e)?;

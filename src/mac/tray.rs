@@ -1,6 +1,7 @@
 //! What runs all the time: an icon in the menu bar and the global keys. It starts a session per recording.
-use super::window::{app, front_window, shown};
 use super::allowed;
+use super::audio::{MicInfo, default_microphone_name, microphones};
+use super::window::{app, front_window, shown};
 use crate::settings::{APP, Settings, data, log, words_from};
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
@@ -42,6 +43,7 @@ struct Tray {
     number: usize,
     quitting: bool,
     names: Option<(Retained<NSWindow>, Retained<NSTextView>)>,
+    mics: Vec<MicInfo>,
 }
 
 thread_local! { static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) } }
@@ -263,8 +265,13 @@ pub fn run(record_now: bool) -> i32 {
     let target: Retained<Target> = unsafe { msg_send![Target::alloc(m), init] };
     a.setDelegate(Some(ProtocolObject::from_ref(&*target)));
     edit_keys(m, &a);
-    let mut t = Tray { m, target, item: None, set: Settings::load(), key: String::new(), keys: vec![], session: None, ready: None, phase: Phase::Idle, number: 0, quitting: false, names: None };
+    let mut t = Tray { m, target, item: None, set: Settings::load(), key: String::new(), keys: vec![], session: None, ready: None, phase: Phase::Idle, number: 0, quitting: false, names: None, mics: vec![] };
     if test().is_none() {
+        if t.set.start_at_login.is_none() {
+            let _ = login::set(true);
+            t.set.start_at_login = Some(true);
+            t.keep();
+        }
         t.add_icon();
         if !keys::listen(pressed) { log("the keys can't be heard") }
         t.take_keys();
@@ -385,48 +392,79 @@ impl Tray {
 
     // ---------------------------------------------------------------- menu
 
-    fn menu(&self) -> Retained<NSMenu> {
+    fn menu(&mut self) -> Retained<NSMenu> {
         let m = NSMenu::new(self.m);
         m.setAutoenablesItems(false);
-        let item = |tag: isize, s: &str, key: &str, on: bool| {
+        let add = |menu: &NSMenu, tag: isize, s: &str, key: &str, on: bool| {
             let i = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(self.m), &NSString::from_str(s), Some(sel!(pick:)), ns_string!("")) };
             unsafe { i.setTarget(Some(&self.target)) };
             i.setTag(tag);
             i.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
             if let (Some((_, held)), Some(last)) = (keys::parse(key), key.rsplit('+').next().map(|k| k.trim().to_lowercase()).filter(|k| k.len() == 1)) {
                 let mut f = NSEventModifierFlags::empty();
-                for (bit, flag) in [(keys::COMMAND, NSEventModifierFlags::Command), (keys::SHIFT, NSEventModifierFlags::Shift), (keys::OPTION, NSEventModifierFlags::Option), (keys::CONTROL, NSEventModifierFlags::Control)] { if held & bit != 0 { f |= flag } }
+                for (bit, flag) in [(keys::COMMAND, NSEventModifierFlags::Command), (keys::SHIFT, NSEventModifierFlags::Shift), (keys::OPTION, NSEventModifierFlags::Option), (keys::CONTROL, NSEventModifierFlags::Control)] {
+                    if held & bit != 0 { f |= flag }
+                }
                 i.setKeyEquivalent(&NSString::from_str(&last));
                 i.setKeyEquivalentModifierMask(f);
             }
-            m.addItem(&i);
+            menu.addItem(&i);
         };
-        let line = || m.addItem(&NSMenuItem::separatorItem(self.m));
+        let sub = |parent: &NSMenu, title: &str, child: &NSMenu| {
+            let i = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(self.m), &NSString::from_str(title), None, ns_string!("")) };
+            i.setSubmenu(Some(child));
+            parent.addItem(&i);
+        };
+        let line = |menu: &NSMenu| menu.addItem(&NSMenuItem::separatorItem(self.m));
         let (screen, microphone) = may();
-        if !screen { item(14, "Allow screen recording…", "", false) }
-        if !microphone { item(15, "Allow the microphone…", "", false) }
-        if !screen || !microphone { line() }
+        if !screen { add(&m, 14, "Allow screen recording…", "", false) }
+        if !microphone { add(&m, 15, "Allow microphone…", "", false) }
+        if !screen || !microphone { line(&m) }
+
         if self.recording() {
-            item(1, "Stop recording", &self.key, false);
-            item(11, if self.phase == Phase::Paused { "Go on" } else { "Pause" }, &self.set.pause_key, false);
-            item(12, "Mark this", &self.set.mark_key, false);
-            item(13, "Freeze and draw", &self.set.draw_key, false);
+            add(&m, 1, "Stop Recording", &self.key, false);
+            add(&m, 13, "Freeze & Draw", &self.set.draw_key, false);
+            add(&m, 11, if self.phase == Phase::Paused { "Resume" } else { "Pause" }, &self.set.pause_key, false);
         } else {
-            item(1, "Record", &self.key, false);
-            item(2, "Record only the window in front", &self.set.window_key, false);
+            add(&m, 1, "Record Screen", &self.key, false);
+            add(&m, 2, "Record Window", &self.set.window_key, false);
+            line(&m);
+            add(&m, 3, "Open Recordings", "", false);
+            add(&m, 4, "Copy Last Recording", "", false);
+            line(&m);
+
+            // Microphone submenu
+            self.mics = microphones();
+            let mic_menu = NSMenu::new(self.m);
+            mic_menu.setAutoenablesItems(false);
+            let def_label = match default_microphone_name() {
+                Some(n) => format!("System default ({n})"),
+                None => "System default".into(),
+            };
+            let selected_present = self.set.microphone.as_deref().is_some_and(|id| self.mics.iter().any(|d| d.id == id));
+            add(&mic_menu, 100, &def_label, "", self.set.microphone.is_none() || !selected_present);
+            if !self.mics.is_empty() {
+                line(&mic_menu);
+                for (idx, d) in self.mics.iter().enumerate() {
+                    let on = self.set.microphone.as_deref() == Some(d.id.as_str());
+                    add(&mic_menu, 101 + idx as isize, &d.name, "", on);
+                }
+            }
+            sub(&m, "Microphone", &mic_menu);
+
+            // Settings submenu
+            let set_menu = NSMenu::new(self.m);
+            set_menu.setAutoenablesItems(false);
+            add(&set_menu, 6, "Computer sound", "", self.set.computer_sound);
+            add(&set_menu, 7, "60 fps", "", self.set.fps == 60);
+            add(&set_menu, 8, "Smaller files (HEVC)", "", self.set.smaller);
+            add(&set_menu, 10, "Start at login", "", login::on());
+            line(&set_menu);
+            add(&set_menu, 9, "Custom vocabulary…", "", false);
+            sub(&m, "Settings", &set_menu);
         }
-        line();
-        item(3, "Open the recordings folder", "", false);
-        item(4, "Copy the last one again", "", false);
-        line();
-        item(5, "Always only the window in front", "", self.set.only_window);
-        item(6, "Computer sound", "", self.set.computer_sound);
-        item(7, "60 pictures a second", "", self.set.fps == 60);
-        item(8, "Smaller files", "", self.set.smaller);
-        item(9, "Names and jargon…", "", false);
-        line();
-        item(10, "Start at login", "", login::on());
-        item(20, "Quit", "", false);
+        line(&m);
+        add(&m, 20, "Quit", "", false);
         m
     }
 
@@ -436,18 +474,32 @@ impl Tray {
             2 => self.toggle(true),
             3 => { let _ = std::fs::create_dir_all(&self.set.folder); let _ = Command::new("open").arg(&self.set.folder).spawn(); }
             4 => if self.session.is_none() && let Some(p) = launch(&["copylast"]) { self.watch(p) },
-            5..=8 => {
-                match n { 5 => self.set.only_window ^= true, 6 => self.set.computer_sound ^= true, 7 => self.set.fps = if self.set.fps == 60 { 30 } else { 60 }, _ => self.set.smaller ^= true }
+            6..=8 => {
+                match n { 6 => self.set.computer_sound ^= true, 7 => self.set.fps = if self.set.fps == 60 { 30 } else { 60 }, _ => self.set.smaller ^= true }
                 self.keep();
             }
             9 => self.open_names(),
-            10 => if let Err(e) = login::set(!login::on()) { log(&format!("start at login: {e}")) },
+            10 => {
+                let next = !login::on();
+                if let Err(e) = login::set(next) { log(&format!("start at login: {e}")) }
+                self.set.start_at_login = Some(next);
+                self.keep();
+            }
             11 => self.send("pause"),
-            12 => self.send("mark"),
             13 => self.send("draw"),
             14 => { allowed::ask_screen(); settings_page("Privacy_ScreenCapture") }
             15 => settings_page("Privacy_Microphone"),
             20 => self.quit(),
+            100 => {
+                self.set.microphone = None;
+                self.keep();
+            }
+            n if n >= 101 => {
+                if let Some(d) = self.mics.get((n - 101) as usize) {
+                    self.set.microphone = Some(d.id.clone());
+                    self.keep();
+                }
+            }
             _ => {}
         }
     }
@@ -484,10 +536,10 @@ fn names_window(m: MainThreadMarker, words: &[String], target: &Retained<Target>
     unsafe { w.setReleasedWhenClosed(false) };
     w.setHidesOnDeactivate(false);
     w.setLevel(NSFloatingWindowLevel);
-    w.setTitle(ns_string!("Names and jargon"));
+    w.setTitle(ns_string!("Custom vocabulary"));
     w.setDelegate(Some(ProtocolObject::from_ref(&**target)));
     let c = w.contentView().expect("a window has one");
-    let label = NSTextField::wrappingLabelWithString(ns_string!("One name or word a line, spelled the way it should be written."), m);
+    let label = NSTextField::wrappingLabelWithString(ns_string!("Optional: add names, code terms, or jargon (one per line) to help voice recognition spell them right."), m);
     label.setFrame(rect(16.0, 348.0, 348.0, 36.0));
     c.addSubview(&label);
     let scroll = NSTextView::scrollablePlainDocumentContentTextView(m);
@@ -525,7 +577,7 @@ fn edit_keys(m: MainThreadMarker, a: &NSApplication) {
 
 /// The menu holds everything up while it is open, so nothing of the tray may be borrowed then.
 fn open_menu() {
-    let Some((m, i, menu)) = TRAY.with(|t| t.try_borrow().ok().and_then(|t| t.as_ref().and_then(|t| Some((t.m, t.item.clone()?, t.menu()))))) else { return };
+    let Some((m, i, menu)) = TRAY.with(|t| t.try_borrow_mut().ok().and_then(|mut t| t.as_mut().and_then(|t| Some((t.m, t.item.clone()?, t.menu()))))) else { return };
     i.setMenu(Some(&menu));
     if let Some(b) = i.button(m) { unsafe { b.performClick(None) } }
     i.setMenu(None);

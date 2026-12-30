@@ -11,6 +11,8 @@ pub struct Word {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Line {
     pub at: f64,
+    #[serde(default)]
+    pub end: f64,
     pub text: String,
 }
 
@@ -84,33 +86,17 @@ pub fn lines(words: &[Word]) -> Vec<Line> {
         closed = ends(&w.text);
         end = w.end;
         if fresh {
-            out.push(Line { at: w.at, text: w.text });
+            out.push(Line { at: w.at, end: w.end, text: w.text });
             count = 1;
         } else {
             let l = out.last_mut().unwrap();
             l.text.push(' ');
             l.text.push_str(&w.text);
+            l.end = w.end;
             count += 1;
         }
     }
     out
-}
-
-/// Joins sentence pieces ("▁art", "ifact") to words.
-pub fn from_tokens(at: f64, tokens: &[String], times: &[f32]) -> Vec<Word> {
-    let mut l: Vec<Word> = Vec::new();
-    for (t, &time) in tokens.iter().zip(times) {
-        let (t, a) = (t.replace('▁', " "), at + time as f64);
-        match l.last_mut() {
-            Some(last) if !t.starts_with(' ') => {
-                last.text.push_str(&t);
-                last.end = a + 0.1;
-            }
-            _ => l.push(Word { at: a, end: a + 0.1, text: t.trim().into() }),
-        }
-    }
-    l.retain(|x| !x.text.is_empty());
-    l
 }
 
 /// "4:07", "1:02:03": the same clock in the pill, in the video and in the text.
@@ -150,11 +136,6 @@ mod tests {
     fn one_line_per_sentence() {
         let l = lines(&said("The door is red. Yeah. It is e.g. too small"));
         assert_eq!(l.iter().map(|x| x.text.as_str()).collect::<Vec<_>>(), ["The door is red.", "Yeah. It is e.g. too small"]);
-    }
-    #[test]
-    fn tokens_become_words() {
-        let t = ["▁", "▁art", "ifact", "▁here"].map(String::from);
-        assert_eq!(text(&from_tokens(1.0, &t, &[0.0, 0.1, 0.2, 0.3])), "artifact here");
     }
     #[test]
     fn clocks() {

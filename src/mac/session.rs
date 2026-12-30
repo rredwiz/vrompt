@@ -6,7 +6,7 @@ use super::sheet::Overlay;
 use super::window::{app, bounds, clipboard, copy, screen, screen_of, shown, turned};
 use super::{allowed, now};
 use crate::mp4::Codec;
-use crate::note::{Mark, Note, folder, still, text_file};
+use crate::note::{Mark, Note, folder, saved_marks, still, text_file};
 use crate::settings::{Settings, log};
 use crate::speech::{Client, Said, wav};
 use crate::still::{Image, save};
@@ -96,6 +96,7 @@ struct App {
     post: Post,
     pill: Pill,
     file: PathBuf,
+    window: Option<isize>,
     place: CGRect,
     speech: Option<Arc<Client>>,
     rec: Option<Recorder>,
@@ -229,13 +230,14 @@ impl App {
             // Sound and picture start on their own threads.
             let plan = Plan {
                 file: file.clone(), monitor, window, computer_sound: set.computer_sound && !o.silent && !o.test(),
+                microphone: set.microphone.clone(),
                 codec: if set.smaller { Codec::Hevc } else { Codec::H264 }, fps: set.fps.clamp(5, 60),
                 own: o.own_window, voice: match &o.wav { Some(w) => Some(wav(w)?.0), None if o.test() => Some(vec![]), None => None }, made: o.made,
             };
             let p = post.clone();
             std::thread::spawn(move || p.send(Event::Started(Recorder::start(plan, move |v| s.feed(v)))));
         } else if !o.not_allowed { allowed::ask_screen() }
-        let mut me = App { m, o, set, events, post, pill, file, place, speech, rec: None, begun, note: Note::default(), speaking: false, seen_change: 0, stopping: !may, paused: false, no_mic: None, flash: None, sheet: None, wants_sheet: false, leave: None, ticks: 0, own };
+        let mut me = App { m, o, set, events, post, pill, file, window, place, speech, rec: None, begun, note: Note::default(), speaking: false, seen_change: 0, stopping: !may, paused: false, no_mic: None, flash: None, sheet: None, wants_sheet: false, leave: None, ticks: 0, own };
         if !may {
             log("screen recording is not allowed");
             me.end("failed screen recording is not allowed", WRONG, "Allow screen recording in System Settings, then try again", Sign::Bad, 6000);
@@ -311,7 +313,7 @@ impl App {
             warn = if allowed::microphone() { "No microphone" } else { "Allow the microphone in System Settings" }
         }
         if warn.is_empty() && sec > 3.0 && rec.state.loudest.load(SeqCst) < 100 { warn = "Microphone is silent" }
-        if warn.is_empty() && self.speech.as_ref().is_some_and(|s| s.gone()) { warn = "No text, the speech models are missing" }
+        if warn.is_empty() && self.speech.as_ref().is_some_and(|s| s.gone()) { warn = "No speech model — run vrompt setup" }
         if rec.state.window_gone.load(SeqCst) { warn = "The window was closed" }
         if self.flash.is_none_or(|t| Instant::now() > t) {
             self.flash = None;
@@ -351,19 +353,24 @@ impl App {
         let at = rec.seconds();
         let name = self.name(at, "star");
         rec.want(Want::Still(folder(&self.file).join(&name)));
-        self.note.marks.push(Mark { at, still: name, drawn: false });
+        self.note.marks.push(Mark { at, until: None, still: name, drawn: false, size: None, annotations: vec![] });
         self.flash(&format!("★ Marked at {}", crate::words::clock(at)));
     }
 
-    /// Freezes the picture, or goes on.
+    /// Freezes the picture for Lightshot-style drawing, or resumes live screen recording.
     fn draw(&mut self) {
         if self.stopping || self.paused { return }
         if let Some((sheet, from)) = self.sheet.take() {
-            if let Some((image, drawn)) = sheet.close() {
-                let name = self.name(from, if drawn { "drawn" } else { "star" });
+            let until = self.at();
+            if let Some((image, drawn, annotations)) = sheet.close() {
+                let name = self.name(from, if drawn { "drawn" } else { "frozen" });
                 let file = folder(&self.file).join(&name);
                 let _ = std::fs::create_dir_all(folder(&self.file));
-                match save(&image, &file) { Ok(()) => self.note.marks.push(Mark { at: from, still: name, drawn }), Err(e) => log(&format!("drawing: {e}")) }
+                let size = Some((image.w, image.h));
+                match save(&image, &file) {
+                    Ok(()) => self.note.marks.push(Mark { at: from, until: Some(until), still: name, drawn, size, annotations }),
+                    Err(e) => log(&format!("drawing: {e}")),
+                }
             }
             if let Some(r) = &self.rec { r.freeze(None) }
             self.pill.warn("", true);
@@ -382,12 +389,14 @@ impl App {
         self.wants_sheet = false;
         if self.stopping || self.paused { return }
         let Some(rec) = &self.rec else { return };
+        // Re-query window bounds in case the user moved the window before freezing.
+        let place = self.window.and_then(bounds).map(turned).unwrap_or(self.place);
         rec.freeze(Some(Arc::new(i.clone())));
         let at = rec.seconds();
-        self.sheet = Some((Overlay::open(self.m, i, self.place, self.o.test()), at));
+        self.sheet = Some((Overlay::open(self.m, i, place, self.o.test()), at));
         self.pill.raise();
         self.flash = Some(Instant::now() + Duration::from_secs(3600));
-        self.pill.warn("Draw. Shift: arrow, Ctrl: box, right click: undo, Esc: go on", true);
+        self.pill.warn("Frozen — draw using the toolbar, Esc to resume", true);
     }
 
     fn stop(&mut self) {
@@ -464,7 +473,8 @@ pub fn copy_last(args: &[&str]) -> i32 {
         Some(f) => {
             let t = text_file(&f);
             let text = std::fs::read_to_string(&t).map(|s| s.trim_end().into()).unwrap_or_else(|_| format!("Screen recording: {}", f.display()));
-            let files: Vec<&Path> = [f.as_path(), t.as_path()].into_iter().filter(|p| p.exists()).collect();
+            let stars = saved_marks(&f);
+            let files: Vec<&Path> = [f.as_path(), t.as_path()].into_iter().filter(|p| p.exists()).chain(stars.iter().map(|p| p.as_path())).collect();
             if o.no_clipboard || copy(&clipboard(), &files, &text) { pill.status(DONE, "Copied, press ⌘V", Sign::Good); tell(&format!("copied {}", f.display())) }
             else { pill.status(WRONG, "The clipboard was busy", Sign::Bad) }
         }

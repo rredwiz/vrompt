@@ -24,6 +24,7 @@ pub struct Plan {
     /// Only this window.
     pub window: Option<isize>,
     pub computer_sound: bool,
+    pub microphone: Option<String>,
     pub codec: Codec,
     pub fps: u32,
     /// Tests: this instead of the microphone.
@@ -83,15 +84,18 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    /// `hear` gets the voice, 16 kHz mono.
-    pub fn start(plan: Plan, hear: impl Fn(Vec<i16>) + Send + 'static) -> R<Recorder> {
+    /// `hear` gets the voice, 16 kHz mono float32.
+    pub fn start(plan: Plan, hear: impl Fn(Vec<f32>) + Send + 'static) -> R<Recorder> {
         // The clock begins with the key: what is said while the encoder opens belongs to the recording too.
         let born = now();
         let state = Arc::new(State { stop_at: AtomicI64::new(i64::MAX), ..Default::default() });
         let clock = Arc::new(Clock::new(born));
         let (mic_track, computer_track) = (Arc::new(Track::default()), Arc::new(Track::default()));
         // Microphone first, so that the first word is not lost.
-        let mic = match &plan.voice { Some(v) => Source::wav(mic_track.clone(), born, v.clone()), None => Source::device(mic_track.clone(), born) };
+        let mic = match &plan.voice {
+            Some(v) => Source::wav(mic_track.clone(), born, v.clone()),
+            None => Source::device(mic_track.clone(), born, plan.microphone.clone()),
+        };
         let file: File = Arc::default();
         let (s, c, f, t) = (state.clone(), clock.clone(), file.clone(), computer_track.clone());
         let video = std::thread::spawn(move || {
@@ -229,9 +233,9 @@ fn picture(plan: &Plan, state: &State, clock: &Clock, file: &File, computer: Arc
     Ok(())
 }
 
-fn sounds(state: &State, clock: &Clock, file: File, mic: &Track, computer: &Track, hear: impl Fn(Vec<i16>)) -> R<()> {
+fn sounds(state: &State, clock: &Clock, file: File, mic: &Track, computer: &Track, hear: impl Fn(Vec<f32>)) -> R<()> {
     const CHUNK: usize = 960; // 20 ms
-    const BEHIND: i64 = 1_200_000; // packets come in 10 to 60 ms late
+    const BEHIND: i64 = 2_000_000; // 200 ms headroom so USB/Bluetooth/interface mic packets never drop
     let mut out = Sounds::open(file)?;
     let mut thin = Thinner::default();
     let (mut at, mut loud, mut n) = (0i64, 0f32, 0);

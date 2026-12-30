@@ -121,7 +121,7 @@ impl Pictures {
             let api = mft.cast::<ICodecAPI>().ok();
             let set = |k: &GUID, v: VARIANT| api.as_ref().is_some_and(|a| a.SetValue(k, &v).is_ok());
             // The same sharpness all the time, as many bytes as that takes. Nearly nothing for a quiet screen; the ceiling is for games.
-            let quality = std::env::var("VROMPT_QUALITY").ok().and_then(|q| q.parse().ok()).unwrap_or(if codec == Codec::Hevc { 35u32 } else { 55 });
+            let quality = std::env::var("VROMPT_QUALITY").ok().and_then(|q| q.parse().ok()).unwrap_or(if codec == Codec::Hevc { 48u32 } else { 55 });
             let even = set(&CODECAPI_AVEncCommonRateControlMode, VARIANT::from(eAVEncCommonRateControlMode_Quality.0 as u32)) && set(&CODECAPI_AVEncCommonQuality, VARIANT::from(quality));
             set(&CODECAPI_AVEncMPVGOPSize, VARIANT::from(fps * 60));
             let t = picture_type(&out, w, h, fps)?;

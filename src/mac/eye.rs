@@ -309,7 +309,7 @@ impl Eye {
 /// Tests: one of our own windows as it looks on the screen, into a jpg.
 pub fn portrait(id: isize, file: std::path::PathBuf) {
     std::thread::spawn(move || {
-        let plan = Plan { file: file.clone(), monitor: 0, window: Some(id), computer_sound: false, codec: crate::mp4::Codec::H264, fps: 30, voice: None, own: true, made: false };
+        let plan = Plan { file: file.clone(), monitor: 0, window: Some(id), computer_sound: false, microphone: None, codec: crate::mp4::Codec::H264, fps: 30, voice: None, own: true, made: false };
         let r = Stream::open(&plan, &Arc::default(), 0).and_then(|s| {
             std::thread::sleep(Duration::from_millis(400));
             let p = s.slot.newest.lock().unwrap().take().ok_or("no picture")?;

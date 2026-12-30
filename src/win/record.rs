@@ -39,6 +39,7 @@ pub struct Plan {
     /// Only this window.
     pub window: Option<isize>,
     pub computer_sound: bool,
+    pub microphone: Option<String>,
     pub codec: Codec,
     pub fps: u32,
     /// Tests: this instead of the microphone.
@@ -97,16 +98,19 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    /// `hear` gets the voice, 16 kHz mono.
-    pub fn start(plan: Plan, hear: impl Fn(Vec<i16>) + Send + 'static) -> std::result::Result<Recorder, String> {
+    /// `hear` gets the voice, 16 kHz mono float32.
+    pub fn start(plan: Plan, hear: impl Fn(Vec<f32>) + Send + 'static) -> std::result::Result<Recorder, String> {
         // The clock begins with the key: what is said while the encoder opens belongs to the recording too.
         let born = now();
         let state = Arc::new(State { stop_at: AtomicI64::new(i64::MAX), ..Default::default() });
         let clock = Arc::new(Clock::new(born));
         let (mic_track, computer_track) = (Arc::new(Track::default()), Arc::new(Track::default()));
         // Microphone first: opening it takes longest and the first word should not be lost.
-        let mic = match &plan.voice { Some(v) => Source::wav(mic_track.clone(), born, v.clone()), None => Source::device(mic_track.clone(), born, false) };
-        let computer = plan.computer_sound.then(|| Source::device(computer_track.clone(), born, true));
+        let mic = match &plan.voice {
+            Some(v) => Source::wav(mic_track.clone(), born, v.clone()),
+            None => Source::device(mic_track.clone(), born, false, plan.microphone.clone()),
+        };
+        let computer = plan.computer_sound.then(|| Source::device(computer_track.clone(), born, true, None));
         let file: File = Arc::default();
         let (s, c, f) = (state.clone(), clock.clone(), file.clone());
         let video = std::thread::spawn(move || unsafe {
@@ -347,10 +351,25 @@ unsafe fn picture(plan: &Plan, state: &Arc<State>, clock: &Clock, file: &File) -
         *file.lock().unwrap() = Some(Writer::create(&plan.file, plan.codec, w, h)?);
         let mut wish = Wish { w, h, fps: plan.fps, codec: plan.codec, hardware: std::env::var_os("VROMPT_PROCESSOR").is_none() };
         let enc = match Pictures::open(&device, &ctx, file.clone(), &wish) {
+            Err(e) if wish.hardware && wish.codec == Codec::Hevc => {
+                log(&format!("hardware HEVC unavailable ({e}), trying hardware H.264"));
+                *file.lock().unwrap() = None;
+                let _ = std::fs::remove_file(&plan.file);
+                *file.lock().unwrap() = Some(Writer::create(&plan.file, Codec::H264, w, h)?);
+                wish.codec = Codec::H264;
+                match Pictures::open(&device, &ctx, file.clone(), &wish) {
+                    Ok(enc) => enc,
+                    Err(e2) => {
+                        log(&format!("hardware H.264 unavailable ({e2}), using software H.264"));
+                        wish.hardware = false;
+                        Pictures::open(&device, &ctx, file.clone(), &wish)?
+                    }
+                }
+            }
             Err(e) if wish.hardware => {
                 log(&format!("the graphics card can't encode this ({e}), the processor does it"));
                 *file.lock().unwrap() = None;
-                std::fs::remove_file(&plan.file)?;
+                let _ = std::fs::remove_file(&plan.file);
                 *file.lock().unwrap() = Some(Writer::create(&plan.file, Codec::H264, w, h)?);
                 (wish.codec, wish.hardware) = (Codec::H264, false);
                 Pictures::open(&device, &ctx, file.clone(), &wish)?
@@ -402,7 +421,7 @@ unsafe fn picture(plan: &Plan, state: &Arc<State>, clock: &Clock, file: &File) -
             let i = at / tick;
             if i > index {
                 if index > 0 && i > index + 1 { state.late.fetch_add((i - index - 1) as u32, SeqCst); }
-                let moved = plan.window.is_none() && !plan.made && !frozen && own && pointer.look(&area);
+                let moved = plan.window.is_none() && !plan.made && own && pointer.look(&area);
                 let second = at as f64 / 1e7;
                 if changed || moved || index < 0 || stamp.as_ref().is_some_and(|s| s.due(second)) {
                     // The bare picture for drawing is taken before the time is written on it.
@@ -418,7 +437,7 @@ unsafe fn picture(plan: &Plan, state: &Arc<State>, clock: &Clock, file: &File) -
                     if let Some(s) = &mut stamp { if changed || s.due(second) { s.draw(second, changed)? } }
                     changed = false;
                     let mut from = &desk_in;
-                    if pointer.visible() && !frozen { ctx.CopyResource(&work, &desk); pointer.draw()?; from = &work_in }
+                    if pointer.visible() { ctx.CopyResource(&work, &desk); pointer.draw()?; from = &work_in }
                     match enc.blank() {
                         None => { state.late.fetch_add(1, SeqCst); changed = true }
                         Some((sample, tex, sub)) => {
@@ -486,9 +505,9 @@ unsafe fn picture(plan: &Plan, state: &Arc<State>, clock: &Clock, file: &File) -
     }
 }
 
-fn sounds(state: &State, clock: &Clock, file: File, mic: &Track, computer: &Track, hear: impl Fn(Vec<i16>)) -> Result<()> {
+fn sounds(state: &State, clock: &Clock, file: File, mic: &Track, computer: &Track, hear: impl Fn(Vec<f32>)) -> Result<()> {
     const CHUNK: usize = 960; // 20 ms
-    const BEHIND: i64 = 800_000; // packets come in 10 to 30 ms late
+    const BEHIND: i64 = 2_000_000; // 200 ms headroom so USB/Bluetooth/interface mic packets never drop
     let mut out = Sounds::open(file)?;
     let mut thin = Thinner::default();
     let (mut at, mut loud, mut n) = (0i64, 0f32, 0);

@@ -7,9 +7,9 @@ pub const APP: &str = "Vrompt";
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct Settings {
-    /// Starts and stops.
+    /// Starts and stops recording the screen.
     pub key: String,
-    /// The same, but only the window you are in.
+    /// Starts and stops recording only the window in front.
     pub window_key: String,
     pub pause_key: String,
     /// A star and a still in the text.
@@ -19,10 +19,16 @@ pub struct Settings {
     pub folder: PathBuf,
     pub computer_sound: bool,
     pub only_window: bool,
-    /// HEVC with a little less sharpness. Some old programs can't play it.
+    /// Smaller HEVC files (on by default; falls back to H.264 if hardware HEVC is unavailable).
     pub smaller: bool,
     pub fps: u32,
-    /// Names and jargon the recogniser should know.
+    /// Start at login / with Windows. `None` enables it automatically on first launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_at_login: Option<bool>,
+    /// Selected microphone device ID/UID; `None` uses the system default microphone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub microphone: Option<String>,
+    /// Custom vocabulary words and names for speech recognition.
     pub words: Vec<String>,
 }
 
@@ -30,10 +36,19 @@ impl Default for Settings {
     fn default() -> Self {
         let key = |k: &str| if cfg!(target_os = "macos") { format!("Ctrl+Cmd+{k}") } else { format!("Ctrl+Alt+{k}") };
         Settings {
-            key: key("V"), window_key: key("W"), pause_key: key("P"), mark_key: key("S"), draw_key: key("D"),
+            key: key("V"),
+            window_key: key("W"),
+            pause_key: key("P"),
+            mark_key: key("S"),
+            draw_key: key("D"),
             folder: videos().join("Recordings"),
-            computer_sound: true, only_window: false, smaller: false, fps: 30,
-            words: vec!["z-fighting".into(), "artifacting".into()],
+            computer_sound: true,
+            only_window: false,
+            smaller: true,
+            fps: 60,
+            start_at_login: None,
+            microphone: None,
+            words: Vec::new(),
         }
     }
 }
@@ -58,23 +73,40 @@ pub fn here() -> PathBuf {
     std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default()
 }
 
-/// Settings, log, and the models if they are not next to the program.
+/// The OS standard per-user application data folder for Vrompt.
+pub fn standard_data() -> PathBuf {
+    let d = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(home)
+    } else if cfg!(target_os = "macos") {
+        home().join("Library/Application Support")
+    } else {
+        home().join(".local/share")
+    };
+    d.join("vrompt")
+}
+
+/// Settings and log folder (portable next to the executable if `settings.json` was placed there).
 pub fn data() -> PathBuf {
     if here().join("settings.json").exists() {
         return here();
     }
-    let d = if cfg!(windows) { std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(home) } else if cfg!(target_os = "macos") { home().join("Library/Application Support") } else { home().join(".local/share") };
-    d.join("vrompt")
+    standard_data()
 }
 
-/// Holds `models` and `engine`.
+/// Holds `engine` and `models`. Prefers an explicit `VROMPT_HOME`, then any location that already has the engine,
+/// and finally the standard per-user data directory so bundled apps and CLI runs share one installation.
 pub fn speech_home() -> PathBuf {
     if let Some(p) = std::env::var_os("VROMPT_HOME") {
         return p.into();
     }
-    let mut near = vec![here()];
-    near.extend(here().parent().map(Path::to_path_buf));
-    near.into_iter().find(|p| p.join("models").is_dir() && p.join("engine").is_dir()).unwrap_or_else(data)
+    let has_engine = |p: &Path| p.join("engine").join(crate::engine::Engine::library()).exists();
+    let mut candidates = vec![here()];
+    if let Some(parent) = here().parent() {
+        candidates.push(parent.to_path_buf());
+    }
+    candidates.push(standard_data());
+    candidates.push(data());
+    candidates.into_iter().find(|p| has_engine(p)).unwrap_or_else(standard_data)
 }
 
 impl Settings {
@@ -100,7 +132,11 @@ impl Settings {
 /// One name a line; no empty ones and none twice.
 pub fn words_from(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for w in text.lines().map(str::trim).filter(|w| !w.is_empty()) { if !out.iter().any(|x| x == w) { out.push(w.into()) } }
+    for w in text.lines().map(str::trim).filter(|w| !w.is_empty()) {
+        if !out.iter().any(|x| x == w) {
+            out.push(w.into());
+        }
+    }
     out
 }
 
@@ -132,6 +168,6 @@ mod tests {
         assert_eq!(s.folder, PathBuf::from("D:\\Recordings"));
         assert!(!s.computer_sound);
         assert_eq!(s.words, ["Abyssal"]);
-        assert_eq!((s.fps, s.pause_key), (30, Settings::default().pause_key));
+        assert_eq!((s.fps, s.smaller, s.only_window, s.pause_key), (60, true, false, Settings::default().pause_key));
     }
 }

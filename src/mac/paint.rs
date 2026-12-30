@@ -68,6 +68,29 @@ impl Stamp {
     }
 }
 
+/// Rasterizes a single line of text at `px` pixels into an anti-aliased alpha mask `(width, height, alpha)`.
+pub fn rasterize_text(text: &str, px: f32) -> Option<(usize, usize, Vec<u8>)> {
+    if text.is_empty() {
+        return None;
+    }
+    let em = (px as f64).max(10.0);
+    let font = objc2_app_kit::NSFont::systemFontOfSize_weight(em, unsafe { objc2_app_kit::NSFontWeightSemibold });
+    let font: &CTFont = unsafe { &*objc2::rc::Retained::as_ptr(&font).cast() };
+    let l = line(text, font, [1.0, 1.0, 1.0, 1.0]);
+    let (mut up, mut down) = (0.0, 0.0);
+    let wide = unsafe { l.typographic_bounds(&mut up, &mut down, std::ptr::null_mut()) };
+    let w = (wide.ceil() as usize + 4).max(1);
+    let h = ((up + down).ceil() as usize + 4).max(1);
+    let mut bgra = vec![0u8; w * h * 4];
+    unsafe {
+        let c = canvas(bgra.as_mut_ptr().cast(), w, h, w * 4);
+        CGContext::set_text_position(Some(&c), 2.0, down.ceil() + 2.0);
+        l.draw(&c);
+    }
+    let alpha = bgra.chunks_exact(4).map(|p| p[3]).collect();
+    Some((w, h, alpha))
+}
+
 /// Tests: a page of code instead of the screen. It is drawn once; scrolling only moves it, so that the measured work is the recorder's.
 pub struct Page { w: usize, h: usize, row: usize, all: Vec<u8> }
 

@@ -54,7 +54,7 @@ fn try_picture(file: &str, wav: &str, seconds: f64, more: &[&str]) -> Result<(),
     use std::{sync::atomic::Ordering::SeqCst, time::Duration};
     let has = |x: &str| more.contains(&x);
     let plan = here::record::Plan {
-        file: file.into(), monitor: os::monitor_under_mouse(), window: None, computer_sound: false,
+        file: file.into(), monitor: os::monitor_under_mouse(), window: None, computer_sound: false, microphone: None,
         codec: if has("hevc") { mp4::Codec::Hevc } else { mp4::Codec::H264 }, fps: if has("60") { 60 } else { 30 },
         voice: Some(speech::wav(wav)?.0), made: true,
         #[cfg(target_os = "macos")]
