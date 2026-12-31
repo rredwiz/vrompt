@@ -166,7 +166,8 @@ fn picture(plan: &Plan, state: &State, clock: &Clock, file: &File, computer: Arc
     let opening = Instant::now();
     let (mut live, mut frozen): (Option<Picture>, Option<Picture>) = (None, None);
     let (mut changed, mut index, mut full_at) = (false, -1i64, -1i64);
-    let tick = 10_000_000 / plan.fps as i64;
+    let fps = plan.fps as i64;
+    let frame_at = |k: i64| (k * 10_000_000 + fps / 2) / fps;
     loop {
         let t = now();
         if t >= state.stop_at.load(SeqCst) { break }
@@ -191,7 +192,7 @@ fn picture(plan: &Plan, state: &State, clock: &Clock, file: &File, computer: Arc
                 }
             }
             let shown = frozen.as_ref().unwrap_or(now_live);
-            let i = at / tick;
+            let i = at * fps / 10_000_000;
             if i <= index { return Ok(()) }
             if index > 0 && i > index + 1 { state.late.fetch_add((i - index - 1) as u32, SeqCst); }
             let second = at as f64 / 1e7;
@@ -204,7 +205,7 @@ fn picture(plan: &Plan, state: &State, clock: &Clock, file: &File, computer: Arc
                         // A full picture every 10 seconds, so that jumping around in the video is quick.
                         let full = full_at < 0 || at - full_at >= 100_000_000;
                         if full { full_at = at }
-                        enc.add(&p, i * tick, full)?;
+                        enc.add(&p, frame_at(i), full)?;
                         state.frames.fetch_add(1, SeqCst);
                         changed = false;
                     }
@@ -225,7 +226,7 @@ fn picture(plan: &Plan, state: &State, clock: &Clock, file: &File, computer: Arc
             Ok(())
         })?;
         // Sleep until the next picture is due.
-        let due = (index + 1) * tick - clock.at(now());
+        let due = frame_at(index + 1) - clock.at(now());
         if due > 0 && live.is_some() { std::thread::sleep(Duration::from_nanos(due as u64 * 100)) }
     }
     drop(eye);

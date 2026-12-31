@@ -154,7 +154,7 @@ impl Recorder {
 // ---------------------------------------------------------------- where the picture comes from
 
 enum Eye {
-    Screen { output: IDXGIOutput1, dup: Option<IDXGIOutputDuplication>, held: bool },
+    Screen { output: IDXGIOutput1, dup: Option<IDXGIOutputDuplication> },
     Window { pool: Direct3D11CaptureFramePool, session: GraphicsCaptureSession, device: IDirect3DDevice, size: windows::Graphics::SizeInt32 },
     Made { page: ID3D11Texture2D, d2d: ID2D1DeviceContext, brush: ID2D1SolidColorBrush, font: IDWriteTextFormat, step: i64 },
 }
@@ -214,32 +214,40 @@ impl Eye {
     }
 
     /// Puts the newest picture on `desk`; true if there was one, and the size of what is on it now.
-    unsafe fn look(&mut self, s: &Stage, desk: &ID3D11Texture2D, seen: bool, at: i64, size_now: &mut (u32, u32)) -> Result<bool> {
+    unsafe fn look(&mut self, s: &Stage, desk: &ID3D11Texture2D, seen: bool, wait_ms: u32, at: i64, size_now: &mut (u32, u32)) -> Result<bool> {
         unsafe {
             match self {
-                Eye::Screen { output, dup, held } => {
+                Eye::Screen { output, dup } => {
                     if dup.is_none() {
                         // Not possible while Windows asks for the password, or in the moment a game changes the screen.
                         *dup = output.DuplicateOutput(s.device).ok();
-                        *held = false;
                         if dup.is_none() { std::thread::sleep(Duration::from_millis(20)); return Ok(false) }
                     }
                     let d = dup.as_ref().unwrap();
-                    if std::mem::take(held) { let _ = d.ReleaseFrame(); }
-                    let (mut info, mut res) = (DXGI_OUTDUPL_FRAME_INFO::default(), None);
-                    match d.AcquireNextFrame(if seen { 0 } else { 200 }, &mut info, &mut res) {
-                        Ok(()) => {
-                            *held = true;
-                            // 0 means only the mouse moved.
-                            if info.LastPresentTime == 0 && seen { return Ok(false) }
-                            s.ctx.CopyResource(desk, &res.unwrap().cast::<ID3D11Texture2D>()?);
-                            Ok(true)
-                        }
-                        Err(e) => {
-                            if e.code() != DXGI_ERROR_WAIT_TIMEOUT { *dup = None } // open again
-                            Ok(false)
+                    let mut got = false;
+                    let mut timeout = if seen { wait_ms } else { 200 };
+                    // Always release immediately after CopyResource so DXGI is never held locked across the frame sleep,
+                    // and drain any pointer-only updates (LastPresentTime == 0) so they never cost a 60 fps tick.
+                    for _ in 0..8 {
+                        let (mut info, mut res) = (DXGI_OUTDUPL_FRAME_INFO::default(), None);
+                        match d.AcquireNextFrame(timeout, &mut info, &mut res) {
+                            Ok(()) => {
+                                if info.LastPresentTime != 0 || !seen {
+                                    if let Some(r) = res {
+                                        s.ctx.CopyResource(desk, &r.cast::<ID3D11Texture2D>()?);
+                                        got = true;
+                                    }
+                                }
+                                let _ = d.ReleaseFrame();
+                                timeout = 0;
+                            }
+                            Err(e) => {
+                                if e.code() != DXGI_ERROR_WAIT_TIMEOUT { *dup = None } // open again
+                                break;
+                            }
                         }
                     }
+                    Ok(got)
                 }
                 Eye::Window { pool, device, size, .. } => {
                     let mut got = None;
@@ -309,7 +317,7 @@ unsafe fn picture(plan: &Plan, state: &Arc<State>, clock: &Clock, file: &File) -
         let mut eye = match eye.take() {
             Some(e) => e,
             None if plan.made => Eye::made(&s, whole.0, whole.1)?,
-            None => Eye::Screen { output, dup: None, held: false },
+            None => Eye::Screen { output, dup: None },
         };
         let shown = if turned && plan.window.is_none() { (used.1, used.0) } else { used };
         let shrink = (1440.0 / shown.1 as f64).min(4096.0 / shown.0 as f64).min(1.0);
@@ -383,7 +391,8 @@ unsafe fn picture(plan: &Plan, state: &Arc<State>, clock: &Clock, file: &File) -
         let mut waiting: Option<(ID3D11Texture2D, (u32, u32), Want)> = None;
         let opening = Instant::now();
         let (mut seen, mut changed, mut index, mut full_at, mut frozen) = (false, false, -1i64, -1i64, false);
-        let tick = 10_000_000 / plan.fps as i64;
+        let fps = plan.fps as i64;
+        let frame_at = |k: i64| (k * 10_000_000 + fps / 2) / fps;
         let mut views: Vec<(isize, u32, ID3D11VideoProcessorOutputView)> = Vec::new();
         loop {
             let t = now();
@@ -392,7 +401,9 @@ unsafe fn picture(plan: &Plan, state: &Arc<State>, clock: &Clock, file: &File) -
             let at = if seen { clock.at(t) } else { 0 };
             let was = used;
             let live = if frozen { &behind } else { &desk };
-            let fresh = eye.look(&s, live, seen, at, &mut used)?;
+            // Allow up to 4 ms for monitor VSync to land on our 60 Hz tick so we never drop to 30 fps from phase jitter.
+            let wait_ms = if seen && !changed && !frozen && at * fps / 10_000_000 > index { 4 } else { 0 };
+            let fresh = eye.look(&s, live, seen, wait_ms, at, &mut used)?;
             if used != was {
                 fit(used);
                 if own { stamp = Some(Stamp::new(&device, &ctx, &desk, used.0, used.1)?) }
@@ -418,7 +429,7 @@ unsafe fn picture(plan: &Plan, state: &Arc<State>, clock: &Clock, file: &File) -
                     changed = true;
                 }
             }
-            let i = at / tick;
+            let i = at * fps / 10_000_000;
             if i > index {
                 if index > 0 && i > index + 1 { state.late.fetch_add((i - index - 1) as u32, SeqCst); }
                 let moved = plan.window.is_none() && !plan.made && own && pointer.look(&area);
@@ -459,7 +470,7 @@ unsafe fn picture(plan: &Plan, state: &Arc<State>, clock: &Clock, file: &File) -
                             // A full picture every 10 seconds, so that jumping around in the video is quick.
                             let full = full_at < 0 || at - full_at >= 100_000_000;
                             if full { full_at = at }
-                            enc.add(sample, i * tick, full)?;
+                            enc.add(sample, frame_at(i), full)?;
                             state.frames.fetch_add(1, SeqCst);
                         }
                     }
@@ -468,7 +479,7 @@ unsafe fn picture(plan: &Plan, state: &Arc<State>, clock: &Clock, file: &File) -
                 if waiting.is_none() {
                     let next = { let mut w = state.wants.lock().unwrap(); if w.is_empty() { None } else { Some(w.remove(0)) } };
                     match next {
-                        Some(Want::Raw(x)) => { state.wants.lock().unwrap().push(Want::Raw(x)); changed |= frozen; if let Some(s) = &stamp { s.wipe() } changed = true }
+                        Some(Want::Raw(x)) => { state.wants.lock().unwrap().push(Want::Raw(x)); if let Some(s) = &stamp { s.wipe() } changed = true }
                         Some(want) => {
                             let t = s.texture(used.0, used.1, true)?;
                             let from = if pointer.visible() && !frozen { &work } else { &desk };
@@ -492,7 +503,7 @@ unsafe fn picture(plan: &Plan, state: &Arc<State>, clock: &Clock, file: &File) -
                 }
             }
             // Sleep until the next picture is due.
-            let due = (index + 1) * tick - clock.at(now());
+            let due = frame_at(index + 1) - clock.at(now());
             if due > 0 {
                 let _ = SetWaitableTimer(timer, &-due, 0, None, None, false);
                 WaitForSingleObject(timer, 100);

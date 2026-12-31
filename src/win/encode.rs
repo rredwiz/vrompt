@@ -46,6 +46,7 @@ pub struct Pictures {
     file: File,
     /// The processor's encoder wants the picture in ordinary memory.
     slow: Option<(ID3D11DeviceContext, ID3D11Texture2D, u32, u32)>,
+    frame_dur: i64,
     pub name: String,
     pub codec: Codec,
 }
@@ -99,7 +100,7 @@ impl Pictures {
                         };
                         mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
                         mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
-                        let mut p = Pictures { mft, api, allocator, waiting: Arc::new(Mutex::new(Waiting { room: 0, queue: VecDeque::new() })), thread: None, file, slow, name: text, codec };
+                        let mut p = Pictures { mft, api, allocator, waiting: Arc::new(Mutex::new(Waiting { room: 0, queue: VecDeque::new() })), thread: None, file, slow, frame_dur: (10_000_000 + fps as i64 / 2) / fps as i64, name: text, codec };
                         if hardware { p.listen()? }
                         return Ok(p);
                     }
@@ -178,7 +179,7 @@ impl Pictures {
     pub fn add(&self, s: IMFSample, at: i64, full: bool) -> Result<()> {
         unsafe {
             s.SetSampleTime(at)?;
-            s.SetSampleDuration(333_333)?;
+            s.SetSampleDuration(self.frame_dur)?;
             if let (true, Some(api)) = (full, &self.api) {
                 let _ = api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &VARIANT::from(1u32));
             }
@@ -216,7 +217,7 @@ impl Pictures {
             let n = MFCreateSample()?;
             n.AddBuffer(&out)?;
             n.SetSampleTime(at)?;
-            n.SetSampleDuration(333_333)?;
+            n.SetSampleDuration(self.frame_dur)?;
             Ok(n)
         }
     }
@@ -262,7 +263,7 @@ unsafe fn fetch(mft: &IMFTransform, file: &File, all: Option<()>) -> Result<()> 
                 r => r?,
             }
             if let Some(s) = s {
-                let at = (s.GetSampleTime()? * VIDEO as i64 / 10_000_000) as u64;
+                let at = ((s.GetSampleTime()? * VIDEO as i64 + 5_000_000) / 10_000_000) as u64;
                 with_bytes(&s, |b| if let Some(f) = &mut *file.lock().unwrap() {
                     if let Err(e) = f.picture(at, b) { log(&format!("file: {e}")) }
                 })?;

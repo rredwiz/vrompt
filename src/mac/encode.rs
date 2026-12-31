@@ -154,7 +154,7 @@ unsafe fn write(s: &CMSampleBuffer, codec: Codec, at: i64, file: &File) -> R<()>
         }
         setup.append(&mut us);
         match &mut *file.lock().unwrap() {
-            Some(f) => f.picture_units((at * VIDEO as i64 / 10_000_000) as u64, &setup).map_err(|e| format!("file: {e}")),
+            Some(f) => f.picture_units(((at * VIDEO as i64 + 5_000_000) / 10_000_000) as u64, &setup).map_err(|e| format!("file: {e}")),
             None => Ok(()),
         }
     }
